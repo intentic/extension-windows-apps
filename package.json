@@ -1,0 +1,12 @@
+{
+    "name": "intentic-windows-apps",
+    "version": "0.1.0",
+    "description": "Windows apps and games where there is no Windows underneath: Wine prefixes per app, Proton through umu-launcher, and a Windows VM with D3D11 on the host GPU",
+    "license": "MIT",
+    "private": true,
+    "type": "module",
+    "packageManager": "pnpm@12.10.1",
+    "scripts": {
+        "test": "node --test test/*.test.mjs"
+    }
+}

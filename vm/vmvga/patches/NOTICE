@@ -1,0 +1,9 @@
+These eight patches modify QEMU source files (hw/display/vmware_vga*.c of qemus/qemu-vmvga, which the build overlays
+onto winboat-org/qemu-helios 11.1.1). QEMU is licensed under the GNU General Public License, version 2 or (at your
+option) any later version, and these patches are distributed under those same terms: GPL-2.0-or-later. COPYING beside
+this file is the licence's text.
+
+They are copied unchanged from winvm-graphics (https://github.com/rmbusch/winvm-graphics, vmvga/patches/ at commit
+31d7fdc4f0aa8c93cc63ddd5421b82468432c613). The rest of this extension is MIT-licensed; the patches are not, and they
+stay separate files so each keeps its own licence. They are only applied inside the image `winvm create` builds from
+../Dockerfile, which fetches the QEMU sources they apply to from their upstream repositories at pinned commits.

@@ -1,0 +1,4 @@
+{
+    "name": "windows-apps",
+    "description": "Run Windows apps and games in this sandbox: Wine prefixes per app (winapp), Proton through umu-launcher (games), and a Windows VM with D3D11 on the host GPU (winvm)."
+}

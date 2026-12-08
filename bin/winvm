@@ -1,0 +1,649 @@
+#!/usr/bin/env node
+// @ts-check
+/* winvm: a Windows VM for what Wine cannot run, with Direct3D 11 on this computer's own GPU.
+
+   The path is winvm-graphics' verified one (vm/UPSTREAM.md): dockur's `dockurr/windows` container, with its QEMU
+   rebuilt from vm/vmvga so the VMware SVGA device speaks vGPU 11 and hands Direct3D to DXVK on the host's Vulkan, and
+   Microsoft's signed (WHQL) VMware SVGA 3D driver in Windows. No test signing, and Linux keeps using the same GPU.
+   It stops at Direct3D 11 feature level 11_0 and was verified on AMD (Mesa RADV) only.
+
+   dockur is a container, so this needs the sandbox's Docker engine (the Docker capability); /dev/kvm alone is not
+   enough, and this says so instead of half-working. The disk, the shared folder and the settings live under
+   .intentic/local/windows-apps/vms/<name>. Windows, its licence and the VMware Tools installer are the user's own:
+   nothing here downloads VMware Tools, whose licence forbids passing it on. */
+import { createHash, randomBytes } from "node:crypto";
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { basename, join, resolve } from "node:path";
+import {
+    DESKTOP_MISSING,
+    EXTENSION_DIR,
+    UNAVAILABLE,
+    USAGE,
+    capture,
+    desktopDisplay,
+    desktopEnv,
+    die,
+    parseArgs,
+    renderNode,
+    renderVendor,
+    run,
+    screen,
+    stateDir,
+    table,
+    validName,
+    vendorName,
+    which,
+} from "../lib/common.mjs";
+
+const TOOL = "winvm";
+
+const HELP = `winvm: a Windows VM with Direct3D 11 on this computer's GPU (dockur/windows + QEMU vmvga patched for vGPU 11).
+
+Usage:
+  winvm doctor                         what this needs, what is here, and the next step for each miss
+  winvm create [--name <vm>] [--version 11|10|<dockur VERSION>] [--iso <your.iso>] [--ram 8G] [--cpus 4]
+               [--disk 128G] [--no-gpu] [--render-node /dev/dri/renderD128] [--dry-run] [-- docker create args]
+  winvm start|stop|status [--name <vm>]
+  winvm logs [--name <vm>] [--vmvga] [--tail <n>]
+  winvm display [--screen|--desktop] [--name <vm>] [--dry-run] [-- FreeRDP args]
+  winvm guest-tools [--installer <VMware-tools-...-x64.exe>] [--name <vm>]
+  winvm remove [--name <vm>] [--purge --yes]
+
+The VM is named "windows" unless --name says otherwise.
+
+create builds the patched image the first time (it compiles QEMU: tens of minutes, so run it in the background), then
+creates and starts the VM. Windows downloads from Microsoft for --version, or installs from your own --iso. It is not
+activated: the licence is yours, entered in Windows (Settings, Activation). --no-gpu makes a 2D VM on stock dockur,
+for a host without a usable GPU or the KVM VMware backdoor.
+
+display shows the VM over RDP on this sandbox's loopback: --screen on the owner's screen (sdl-freerdp3 through
+on-screen), --desktop on this sandbox's own desktop (xfreerdp3). It runs until the window closes.
+
+guest-tools puts the VMware SVGA 3D driver installer script in the VM's shared folder and says what to run in Windows.
+The VMware Tools for Windows installer comes from you (Broadcom's download; verified with 13.1.5-25544008): its licence
+forbids redistributing it, so winvm never downloads it.
+
+remove deletes the container and keeps the disk, so create brings the same Windows back; --purge --yes deletes the
+disk too.
+
+Limits: Direct3D 11 (feature level 11_0) at most, no Direct3D 12; verified on AMD Radeon with Mesa RADV only; Intel
+untested; NVIDIA's proprietary driver is not supported. Agents see the VM as pixels: drive it by screenshot.`;
+
+const STATE = stateDir();
+const VMS = join(STATE, "vms");
+const RECIPE = join(EXTENSION_DIR, "vm", "vmvga");
+const SCRIPT = join(EXTENSION_DIR, "vm", "guest", "install-vmware-svga3d.ps1");
+const KVM = "/dev/kvm";
+const BACKDOOR = "/sys/module/kvm/parameters/enable_vmware_backdoor";
+
+// The settings winvm-graphics' `dockur configure --gpu vmvga` writes for WDDM 2.0: vGPU 11, the VMware backdoor port,
+// the high-priority queue negotiated over it, and 4095 MiB of guest-backed memory for large surfaces.
+const VMVGA_ENV = {
+    VGA: "vmvga",
+    GPU: "Y",
+    VGPU: "11",
+    VMPORT: "Y",
+    VMVGA_CAP2_EXTRA: "0x10000",
+    VMVGA_HP_QUEUE: "1",
+    VMVGA_GUESTINFO: "svga.wddm.enableHPQueue=TRUE",
+    VMVGA_GBMEM_MB: "4095",
+};
+
+/** @typedef {{ name: string, container: string, image: string, gpu: boolean, version: string, iso?: string, ram: string, cpus: string, disk: string, rdpPort: number, webPort: number, username: string, password: string, renderNode?: string, created: string }} Vm */
+
+/** @param {string} message */
+const note = (message) => process.stderr.write(`${TOOL}: ${message}\n`);
+
+/** @param {string} name */
+const vmDir = (name) => join(VMS, name);
+
+/** @param {string} name @returns {Vm | undefined} */
+const readVm = (name) => {
+    try {
+        return JSON.parse(readFileSync(join(vmDir(name), "vm.json"), "utf8"));
+    } catch {
+        return undefined;
+    }
+};
+
+/** @param {Vm} vm */
+const writeVm = (vm) => writeFileSync(join(vmDir(vm.name), "vm.json"), `${JSON.stringify(vm, null, 4)}\n`, { mode: 0o600 });
+
+/** The base image the vendored recipe pins, the one place its digest is written. */
+const dockurBase = () => {
+    const match = /^ARG DOCKUR_BASE="([^"]+)"$/m.exec(readFileSync(join(RECIPE, "Dockerfile"), "utf8"));
+    return match?.[1] ?? die(TOOL, "vm/vmvga/Dockerfile has no DOCKUR_BASE pin", 1);
+};
+
+/** The patched image's tag, named by the recipe's content so a re-synced recipe builds a new image. */
+const vmvgaImage = () => {
+    const hash = createHash("sha256");
+    hash.update(readFileSync(join(RECIPE, "Dockerfile")));
+    for (const patch of readdirSync(join(RECIPE, "patches")).filter((file) => file.endsWith(".patch")).sort()) {
+        hash.update(patch);
+        hash.update(readFileSync(join(RECIPE, "patches", patch)));
+    }
+    return `intentic-windows-apps/dockur-vmvga:${hash.digest("hex").slice(0, 12)}`;
+};
+
+/** @param {string} path */
+const readable = (path) => {
+    try {
+        accessSync(path, constants.R_OK | constants.W_OK);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+const backdoor = () => {
+    try {
+        return readFileSync(BACKDOOR, "utf8").trim();
+    } catch {
+        return undefined;
+    }
+};
+
+const dockerState = () => {
+    if (which("docker") === undefined) {
+        return { ok: false, detail: "no docker command in this sandbox" };
+    }
+    const info = capture("docker", ["info", "--format", "{{.ServerVersion}}"]);
+    return info.status === 0 ? { ok: true, detail: `Docker Engine ${info.stdout.trim()}` } : { ok: false, detail: "the docker command is here, but no Docker engine answers" };
+};
+
+const DOCKER_FIX =
+    'the VM runs inside dockur\'s container, so this sandbox needs its own Docker engine: the sandbox\'s Docker capability, which the owner turns on (ask with `capabilities request docker --why "a Windows VM in dockur needs Docker"`).';
+const KVM_FIX =
+    'ask the owner to allow "Run virtual machines" for this sandbox, which passes /dev/kvm in (a sandbox with the Docker capability sees it already when the host has it). Without KVM, Windows would be emulated, far too slowly to use.';
+const BACKDOOR_FIX =
+    "Intentic OS's image sets `kvm enable_vmware_backdoor=1`: update the OS and restart. On another Linux host the owner adds `options kvm enable_vmware_backdoor=1` to /etc/modprobe.d/kvm-vmware-backdoor.conf and reloads kvm (or reboots). Without it Windows falls back to WDDM 1.3; `winvm create --no-gpu` makes a 2D VM instead.";
+
+/** Every prerequisite, each with what is here and the plain next step when it is missing. @param {{ gpu: boolean, renderNode?: string }} want */
+const checks = (want) => {
+    const docker = dockerState();
+    const node = want.renderNode ?? renderNode();
+    const vendor = node === undefined ? undefined : renderVendor(node);
+    const door = backdoor();
+    const rows = [
+        { name: "x86-64 Linux", ok: process.platform === "linux" && process.arch === "x64", detail: `${process.platform}/${process.arch}`, fix: "dockur's Windows images and the patched QEMU are x86-64 only." },
+        { name: "/dev/kvm", ok: readable(KVM), detail: existsSync(KVM) ? (readable(KVM) ? "read/write" : "present, not ours to open") : "missing", fix: KVM_FIX },
+        { name: "Docker", ok: docker.ok, detail: docker.detail, fix: DOCKER_FIX },
+    ];
+    if (want.gpu) {
+        rows.push(
+            {
+                name: "VMware backdoor",
+                ok: door === "Y",
+                detail: door === undefined ? "unknown (kvm's parameters are not visible here)" : `enable_vmware_backdoor=${door}`,
+                fix: BACKDOOR_FIX,
+            },
+            {
+                name: "GPU render node",
+                ok: node !== undefined && vendor !== "0x10de",
+                detail: node === undefined ? "none" : `${node}, ${vendorName(vendor)}${vendor === "0x1002" ? " (the verified vendor)" : vendor === "0x8086" ? " (untested)" : ""}`,
+                fix:
+                    vendor === "0x10de"
+                        ? "NVIDIA's proprietary driver has no Mesa Vulkan path for this; `winvm create --no-gpu` makes a 2D VM."
+                        : "no GPU here: `winvm create --no-gpu` makes a 2D VM (a hosted sandbox has neither a GPU nor KVM).",
+            },
+        );
+    }
+    rows.push({
+        name: "FreeRDP 3",
+        ok: which("xfreerdp3") !== undefined || which("sdl-freerdp3") !== undefined,
+        detail: [which("xfreerdp3"), which("sdl-freerdp3")].filter((path) => path !== undefined).join(", ") || "missing",
+        fix: "winvm display needs the windows-apps image layer: the owner approves it in Sandbox → Environment and rebuilds.",
+    });
+    return rows;
+};
+
+const doctor = () => {
+    const rows = checks({ gpu: true });
+    /** @type {[string, string][]} */
+    const out = rows.map((row) => [row.name, `${row.ok ? "ok" : "MISSING"}  ${row.detail}`]);
+    if (dockerState().ok) {
+        const image = vmvgaImage();
+        out.push(["patched image", capture("docker", ["image", "inspect", image]).status === 0 ? `built (${image})` : "not built yet: winvm create builds it"]);
+    }
+    const vms = existsSync(VMS) ? readdirSync(VMS).filter((name) => readVm(name) !== undefined) : [];
+    out.push(["VMs", vms.length === 0 ? "none yet" : vms.join(", ")]);
+    process.stdout.write(`${table(out)}\n`);
+    const missing = rows.filter((row) => !row.ok);
+    if (missing.length === 0) {
+        process.stdout.write("\nready: winvm create\n");
+        return 0;
+    }
+    process.stdout.write("\nnext steps:\n");
+    for (const row of missing) {
+        process.stdout.write(`- ${row.name}: ${row.fix}\n`);
+    }
+    const blocking = missing.filter((row) => row.name !== "VMware backdoor" && row.name !== "GPU render node" && row.name !== "FreeRDP 3");
+    if (blocking.length === 0) {
+        process.stdout.write("A 2D VM works already: winvm create --no-gpu\n");
+    }
+    return UNAVAILABLE;
+};
+
+/** @param {number} port */
+const portFree = (port) =>
+    new Promise((done) => {
+        const server = createServer();
+        server.once("error", () => done(false));
+        server.listen(port, "127.0.0.1", () => server.close(() => done(true)));
+    });
+
+/** @param {number} port */
+const answers = (port) =>
+    new Promise((done) => {
+        const socket = connect({ host: "127.0.0.1", port });
+        const finish = (/** @type {boolean} */ ok) => {
+            socket.destroy();
+            done(ok);
+        };
+        socket.setTimeout(1500, () => finish(false));
+        socket.once("connect", () => finish(true));
+        socket.once("error", () => finish(false));
+    });
+
+/** The first port from `start` this sandbox's loopback has free and no other VM has taken. @param {number} start @param {Set<number>} taken */
+const freePort = async (start, taken) => {
+    for (let port = start; port < start + 100; port++) {
+        if (!taken.has(port) && (await portFree(port))) {
+            return port;
+        }
+    }
+    return die(TOOL, `no free port from ${start}`, 1);
+};
+
+/** @param {string} container */
+const containerStatus = (container) => {
+    const result = capture("docker", ["container", "inspect", "--format", "{{.State.Status}}|{{.State.StartedAt}}|{{.Config.Image}}", container]);
+    if (result.status !== 0) {
+        return undefined;
+    }
+    const [status, started, image] = result.stdout.trim().split("|");
+    return { status: status ?? "", started: started ?? "", image: image ?? "" };
+};
+
+/** @param {string[]} argv */
+const create = async (argv) => {
+    const args = parseArgs(argv, { flags: ["no-gpu", "dry-run"], options: ["name", "version", "iso", "ram", "cpus", "disk", "render-node"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
+    const { flag, option, rest } = args;
+    const name = option.name ?? "windows";
+    if (!validName(name)) {
+        return die(TOOL, `"${name}" is not a usable name: lowercase letters, digits, dot, dash and underscore`, USAGE);
+    }
+    const dryRun = flag["dry-run"] === true;
+    const previous = readVm(name);
+    const container = `intentic-winvm-${name}`;
+    const gpu = previous?.gpu ?? flag["no-gpu"] !== true;
+    if (option["render-node"] !== undefined && !/^\/dev\/dri\/renderD\d+$/.test(option["render-node"])) {
+        return die(TOOL, "--render-node looks like /dev/dri/renderD128", USAGE);
+    }
+    const missing = checks({ gpu, renderNode: option["render-node"] ?? previous?.renderNode }).filter((row) => !row.ok && row.name !== "FreeRDP 3");
+    if (missing.length > 0) {
+        const docker = missing.find((row) => row.name === "Docker");
+        const lines = missing.map((row) => `- ${row.name} (${row.detail}): ${row.fix}`);
+        const lead =
+            docker !== undefined && readable(KVM)
+                ? "this sandbox has /dev/kvm but no Docker engine, and winvm runs Windows inside dockur's container. There is no Docker-free path in this version."
+                : "not ready for a Windows VM:";
+        if (!dryRun) {
+            return die(TOOL, `${lead}\n${lines.join("\n")}`, UNAVAILABLE);
+        }
+        note(`${lead} (dry run: printing the commands anyway)\n${lines.join("\n")}`);
+    }
+    if (!dryRun && containerStatus(container) !== undefined) {
+        return die(TOOL, `the VM "${name}" exists already: winvm start --name ${name} (winvm remove --name ${name} deletes its container and keeps its disk)`, USAGE);
+    }
+    const iso = option.iso === undefined ? previous?.iso : resolve(option.iso);
+    if (iso !== undefined && !existsSync(iso)) {
+        return die(TOOL, `${iso}: no such file`, USAGE);
+    }
+    const taken = new Set((existsSync(VMS) ? readdirSync(VMS) : []).filter((other) => other !== name).flatMap((other) => {
+        const vm = readVm(other);
+        return vm === undefined ? [] : [vm.rdpPort, vm.webPort];
+    }));
+    /** @type {Vm} */
+    const vm = {
+        name,
+        container,
+        image: gpu ? vmvgaImage() : dockurBase(),
+        gpu,
+        version: option.version ?? previous?.version ?? "11",
+        ...(iso === undefined ? {} : { iso }),
+        ram: option.ram ?? previous?.ram ?? "8G",
+        cpus: option.cpus ?? previous?.cpus ?? "4",
+        disk: option.disk ?? previous?.disk ?? "128G",
+        rdpPort: previous?.rdpPort ?? (await freePort(3389, taken)),
+        webPort: previous?.webPort ?? (await freePort(8006, taken)),
+        username: previous?.username ?? "intentic",
+        password: previous?.password ?? randomBytes(12).toString("base64url"),
+        ...((option["render-node"] ?? previous?.renderNode) === undefined ? {} : { renderNode: option["render-node"] ?? previous?.renderNode }),
+        created: previous?.created ?? new Date().toISOString(),
+    };
+    const dir = vmDir(name);
+    if (previous !== undefined) {
+        note(`recreating the container of "${name}" on its existing disk (${join(dir, "storage")})`);
+    }
+
+    if (gpu && (dryRun || capture("docker", ["image", "inspect", vm.image]).status !== 0)) {
+        process.stdout.write(`building ${vm.image}: QEMU with the vmvga patches on ${dockurBase()}. The first build compiles QEMU and takes tens of minutes.\n`);
+        if (run("docker", ["build", "-t", vm.image, RECIPE], { env: { DOCKER_BUILDKIT: "1" }, dryRun }) !== 0) {
+            return die(TOOL, "building the patched image failed (its log is above)");
+        }
+    }
+
+    const env = {
+        VERSION: vm.version,
+        RAM_SIZE: vm.ram,
+        CPU_CORES: vm.cpus,
+        DISK_SIZE: vm.disk,
+        USERNAME: vm.username,
+        PASSWORD: vm.password,
+        ...(gpu ? VMVGA_ENV : {}),
+        ...(gpu && vm.renderNode !== undefined ? { RENDERNODE: vm.renderNode } : {}),
+    };
+    const createArgs = [
+        "create",
+        "--name",
+        container,
+        "--label",
+        `dev.intentic.windows-apps.vm=${name}`,
+        "--device",
+        "/dev/kvm",
+        "--device",
+        "/dev/net/tun",
+        "--cap-add",
+        "NET_ADMIN",
+        ...(gpu ? ["--device", "/dev/dri"] : []),
+        // RDP and dockur's web console, on this sandbox's loopback only.
+        "-p",
+        `127.0.0.1:${vm.rdpPort}:3389/tcp`,
+        "-p",
+        `127.0.0.1:${vm.rdpPort}:3389/udp`,
+        "-p",
+        `127.0.0.1:${vm.webPort}:8006/tcp`,
+        "-v",
+        `${join(dir, "storage")}:/storage`,
+        "-v",
+        `${join(dir, "shared")}:/shared`,
+        ...(iso === undefined ? [] : ["-v", `${iso}:/boot.iso:ro`]),
+        ...Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${dryRun && key === "PASSWORD" ? "<generated>" : value}`]),
+        // Windows gets two minutes to shut down cleanly when the container stops, as dockur recommends.
+        "--stop-timeout",
+        "120",
+        ...rest,
+        vm.image,
+    ];
+    if (!dryRun) {
+        mkdirSync(join(dir, "storage"), { recursive: true });
+        mkdirSync(join(dir, "shared"), { recursive: true });
+        writeVm(vm);
+    }
+    if (run("docker", createArgs, { dryRun }) !== 0) {
+        return die(TOOL, "docker create failed (above)");
+    }
+    if (run("docker", ["start", container], { dryRun }) !== 0) {
+        return die(TOOL, "the VM was created but did not start (winvm logs)");
+    }
+    process.stdout.write(
+        [
+            `"${name}" is ${dryRun ? "what would start" : "starting"}: ${gpu ? "Direct3D 11 through vmvga on the host GPU" : "2D, no 3D acceleration"}.`,
+            `Windows ${iso === undefined ? `${vm.version} downloads from Microsoft and installs` : "installs from your ISO"} unattended: allow 10 to 30 minutes.`,
+            `Watch it: winvm display (RDP once Windows is up), or dockur's console at http://127.0.0.1:${vm.webPort} on this sandbox's loopback.`,
+            "Windows is not activated: enter your own product key in Windows (Settings, System, Activation).",
+            ...(gpu ? [`Then the 3D driver: winvm guest-tools --name ${name}`] : []),
+            "",
+        ].join("\n"),
+    );
+    return 0;
+};
+
+/** @param {Record<string, string>} option */
+const vmFrom = (option) => {
+    const name = option.name ?? "windows";
+    const vm = readVm(name);
+    return vm ?? die(TOOL, `no VM named "${name}" (winvm create makes one)`, USAGE);
+};
+
+/** @param {"start" | "stop"} verb @returns {(argv: string[]) => number} */
+const lifecycle = (verb) => (argv) => {
+    const args = parseArgs(argv, { options: ["name"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
+    const vm = vmFrom(args.option);
+    if (!dockerState().ok) {
+        return die(TOOL, DOCKER_FIX, UNAVAILABLE);
+    }
+    if (containerStatus(vm.container) === undefined) {
+        return die(TOOL, `"${vm.name}" has no container (removed, or Docker's storage was reset): winvm create --name ${vm.name} recreates it on the same disk`, 1);
+    }
+    return verb === "start" ? run("docker", ["start", vm.container]) : run("docker", ["stop", "-t", "120", vm.container]);
+};
+
+/** @param {string[]} argv */
+const status = async (argv) => {
+    const args = parseArgs(argv, { options: ["name"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
+    const vm = vmFrom(args.option);
+    const docker = dockerState();
+    const state = docker.ok ? containerStatus(vm.container) : undefined;
+    const up = state?.status === "running" ? await answers(vm.rdpPort) : false;
+    /** @type {[string, string][]} */
+    const rows = [
+        ["vm", `${vm.name} (container ${vm.container})`],
+        ["state", !docker.ok ? `unknown: ${docker.detail}` : state === undefined ? "no container (winvm create recreates it on the same disk)" : `${state.status}${state.status === "running" ? ` since ${state.started}` : ""}`],
+        ["graphics", vm.gpu ? `Direct3D 11 through vmvga (${vm.image})` : `2D (${vm.image})`],
+        ["RDP", `127.0.0.1:${vm.rdpPort}, ${up ? "answering: winvm display" : "not answering (Windows still installing or booting, or stopped)"}`],
+        ["console", `http://127.0.0.1:${vm.webPort} (dockur's web console)`],
+        ["disk", `${join(vmDir(vm.name), "storage")} (${vm.disk})`],
+        ["shared", `${join(vmDir(vm.name), "shared")} (in Windows: File Explorer, Network, host.lan)`],
+    ];
+    process.stdout.write(`${table(rows)}\n`);
+    return state?.status === "running" ? 0 : 1;
+};
+
+/** @param {string[]} argv */
+const logs = (argv) => {
+    const args = parseArgs(argv, { flags: ["vmvga"], options: ["name", "tail"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
+    const vm = vmFrom(args.option);
+    if (!dockerState().ok) {
+        return die(TOOL, DOCKER_FIX, UNAVAILABLE);
+    }
+    if (args.flag.vmvga !== true) {
+        return run("docker", ["logs", "--tail", args.option.tail ?? "200", vm.container]);
+    }
+    // The patched device's own diagnostics: healthy operation logs no CB COMMAND_ERROR at all.
+    const out = capture("docker", ["logs", vm.container]);
+    const lines = `${out.stdout}\n${out.stderr}`.split("\n").filter((line) => /VMVGA:|CB COMMAND_ERROR/.test(line));
+    process.stdout.write(`${lines.slice(-Number(args.option.tail ?? "200")).join("\n")}\n`);
+    const errors = lines.filter((line) => line.includes("CB COMMAND_ERROR")).length;
+    process.stdout.write(`${errors} CB COMMAND_ERROR line${errors === 1 ? "" : "s"}${errors === 0 ? " (healthy)" : ""}\n`);
+    return 0;
+};
+
+/** @param {string[]} argv */
+const display = async (argv) => {
+    const args = parseArgs(argv, { flags: ["screen", "desktop", "dry-run"], options: ["name"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
+    const { flag, option, rest } = args;
+    const dryRun = flag["dry-run"] === true;
+    const vm = vmFrom(option);
+    if (flag.screen === true && flag.desktop === true) {
+        return die(TOOL, "pick one of --screen and --desktop", USAGE);
+    }
+    const here = screen();
+    const where = flag.screen === true || (flag.desktop !== true && (here.available || here.under)) ? "screen" : "desktop";
+    if (where === "screen" && !here.available && !here.under) {
+        return die(TOOL, "this sandbox can't show windows on this computer's screen (Intentic OS desktop edition, with the owner letting it show windows). Use --desktop.", UNAVAILABLE);
+    }
+    if (!dryRun && !(await answers(vm.rdpPort))) {
+        note(`RDP on 127.0.0.1:${vm.rdpPort} is not answering yet (winvm status). Trying anyway.`);
+    }
+    // FreeRDP reads its arguments from a file nobody else can read, so the password is never on a command line.
+    // /args-from takes no other argument, so everything goes in the file, one argument per line.
+    const lines = [
+        `/v:127.0.0.1:${vm.rdpPort}`,
+        `/u:${vm.username}`,
+        `/p:${vm.password}`,
+        "/cert:ignore",
+        "/dynamic-resolution",
+        "+clipboard",
+        "/sound",
+        `/title:Windows (${vm.name})`,
+        ...(vm.gpu ? ["/gfx:AVC444"] : ["/gfx"]),
+        ...(where === "desktop" ? ["/size:1280x760"] : []),
+        ...rest,
+    ];
+    const file = join(vmDir(vm.name), `rdp-${process.pid}.args`);
+    /** @type {string[]} */
+    let command;
+    /** @type {Record<string, string | undefined>} */
+    let env = {};
+    if (where === "desktop") {
+        const shown = desktopDisplay();
+        if (shown === undefined) {
+            if (!dryRun) {
+                return die(TOOL, DESKTOP_MISSING, UNAVAILABLE);
+            }
+            note(DESKTOP_MISSING);
+        }
+        command = ["xfreerdp3", `/args-from:${file}`];
+        env = desktopEnv(shown ?? ":99");
+    } else if (which("sdl-freerdp3") !== undefined || dryRun) {
+        command = here.under ? ["sdl-freerdp3", `/args-from:${file}`] : ["on-screen", "sdl-freerdp3", `/args-from:${file}`];
+    } else if (here.x11) {
+        command = ["on-screen", "--x11", "xfreerdp3", `/args-from:${file}`];
+    } else {
+        return die(TOOL, "no FreeRDP client for the owner's screen: the windows-apps image layer brings sdl-freerdp3 (Sandbox → Environment, then a rebuild).", UNAVAILABLE);
+    }
+    if (dryRun) {
+        process.stdout.write(`${file} (mode 0600, deleted when the client exits):\n${lines.map((line) => `  ${line.startsWith("/p:") ? "/p:<from vm.json>" : line}`).join("\n")}\n`);
+        return run(command[0] ?? "", command.slice(1), { env, dryRun });
+    }
+    writeFileSync(file, `${lines.join("\n")}\n`, { mode: 0o600 });
+    try {
+        return run(command[0] ?? "", command.slice(1), { env });
+    } finally {
+        rmSync(file, { force: true });
+    }
+};
+
+/** @param {string[]} argv */
+const guestTools = (argv) => {
+    const args = parseArgs(argv, { options: ["name", "installer"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
+    const vm = vmFrom(args.option);
+    const shared = join(vmDir(vm.name), "shared");
+    mkdirSync(shared, { recursive: true });
+    if (!vm.gpu) {
+        note(`"${vm.name}" was created with --no-gpu: it has no VMware SVGA device for this driver to drive.`);
+    }
+    copyFileSync(SCRIPT, join(shared, basename(SCRIPT)));
+    let installer;
+    if (args.option.installer !== undefined) {
+        const from = resolve(args.option.installer);
+        if (!existsSync(from)) {
+            return die(TOOL, `${args.option.installer}: no such file`, USAGE);
+        }
+        if (!/^VMware-tools-.*-x64\.exe$/i.test(basename(from))) {
+            note(`${basename(from)} does not look like VMware Tools for Windows x64 (VMware-tools-<version>-x64.exe); copying it anyway`);
+        }
+        copyFileSync(from, join(shared, basename(from)));
+        installer = basename(from);
+    } else {
+        installer = readdirSync(shared).find((file) => /^VMware-tools-.*-x64\.exe$/i.test(file));
+    }
+    const steps = [
+        `Put in the VM's shared folder (${shared}):`,
+        `  install-vmware-svga3d.ps1  copied now (winvm-graphics' script, MIT)`,
+        installer === undefined
+            ? "  VMware Tools for Windows x64: NOT here yet. Download it yourself from Broadcom (VMware Tools for Windows, x64; verified\n" +
+              "  with 13.1.5-25544008) and pass it with --installer, or copy it into the folder. Broadcom's licence forbids\n" +
+              "  redistributing it, so winvm never downloads it."
+            : `  ${installer}  your VMware Tools installer`,
+        "",
+        "Then in Windows:",
+        "  1. File Explorer, Network, host.lan: open the shared folder and copy both files to C:\\Users\\Public.",
+        "  2. Start an elevated PowerShell (Run as administrator) and run:",
+        `     powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\Public\\install-vmware-svga3d.ps1 -InstallerPath C:\\Users\\Public\\${installer ?? "VMware-tools-<version>-x64.exe"} -EnableRdpHardwareGpu -Restart`,
+        "     It checks the installer's Authenticode signature, extracts only the WHQL display driver (vm3d.inf) and installs it,",
+        "     and lets RDP sessions use the hardware adapter (bEnumerateHWBeforeSW = 1).",
+        '  3. After the restart, Device Manager shows "VMware SVGA 3D" under Display adapters.',
+        `Check from here: winvm logs --name ${vm.name} --vmvga (no CB COMMAND_ERROR when healthy).`,
+        "Edge and Chrome in the VM list VMware's adapter as software-only for WebGL; inside the VM you may enable",
+        "edge://flags/#ignore-gpu-blocklist. That is the VM's own browser: never pass such flags to a browser on the owner's screen.",
+    ];
+    process.stdout.write(`${steps.join("\n")}\n`);
+    return 0;
+};
+
+/** @param {string[]} argv */
+const remove = (argv) => {
+    const args = parseArgs(argv, { flags: ["purge", "yes"], options: ["name"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
+    const vm = vmFrom(args.option);
+    if (args.flag.purge === true && args.flag.yes !== true) {
+        process.stdout.write(`would delete the VM "${vm.name}" with its disk (${join(vmDir(vm.name), "storage")}: Windows and everything in it) and its shared folder. Pass --purge --yes to delete.\n`);
+        return 1;
+    }
+    if (dockerState().ok && containerStatus(vm.container) !== undefined) {
+        run("docker", ["stop", "-t", "120", vm.container]);
+        if (run("docker", ["rm", vm.container]) !== 0) {
+            return die(TOOL, "docker rm failed (above)");
+        }
+    }
+    if (args.flag.purge === true) {
+        rmSync(vmDir(vm.name), { recursive: true, force: true });
+        process.stdout.write(`deleted "${vm.name}" and its disk\n`);
+    } else {
+        process.stdout.write(`removed the container of "${vm.name}"; its disk stays (winvm create --name ${vm.name} brings it back, --purge --yes deletes it)\n`);
+    }
+    return 0;
+};
+
+const [verb, ...rest] = process.argv.slice(2);
+/** @type {Record<string, (argv: string[]) => number | Promise<number>>} */
+const verbs = {
+    doctor,
+    create,
+    start: lifecycle("start"),
+    stop: lifecycle("stop"),
+    status,
+    logs,
+    display,
+    "guest-tools": guestTools,
+    remove,
+};
+if (verb === undefined || verb === "help" || verb === "--help" || verb === "-h") {
+    process.stdout.write(`${HELP}\n`);
+    process.exit(verb === undefined ? USAGE : 0);
+}
+const handler = verbs[verb];
+if (handler === undefined) {
+    die(TOOL, `unknown command "${verb}"\n\n${HELP}`, USAGE);
+}
+const own = rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest;
+if (own.includes("--help") || own.includes("-h")) {
+    process.stdout.write(`${HELP}\n`);
+    process.exit(0);
+}
+process.exit(await /** @type {(argv: string[]) => number | Promise<number>} */ (handler)(rest));

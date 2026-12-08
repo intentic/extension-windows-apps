@@ -1,0 +1,14 @@
+{
+    "publisher": "intentic",
+    "name": "windows-apps",
+    "version": "0.1.0",
+    "category": "sandbox",
+    "art": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" fill=\"#22324A\"/><rect x=\"5\" y=\"7\" width=\"22\" height=\"17\" rx=\"2\" fill=\"#F4F1E8\"/><rect x=\"5\" y=\"7\" width=\"22\" height=\"4\" rx=\"2\" fill=\"#E07A3F\"/><circle cx=\"8.2\" cy=\"9\" r=\"0.9\" fill=\"#F4F1E8\"/><circle cx=\"10.8\" cy=\"9\" r=\"0.9\" fill=\"#F4F1E8\"/><path d=\"M14 14.2v6.6l5.6-3.3z\" fill=\"#22324A\"/><rect x=\"11\" y=\"26\" width=\"10\" height=\"2\" rx=\"1\" fill=\"#E07A3F\"/></svg>",
+    "icon": "box",
+    "engines": { "intentic": "^2.0.0" },
+    "contributes": {
+        "environment": { "fragment": "environment/Dockerfile" },
+        "bin": "bin",
+        "agent": { "path": "plugin" }
+    }
+}

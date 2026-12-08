@@ -1,0 +1,4 @@
+# The guest script runs in Windows PowerShell, which upstream keeps with CRLF endings.
+*.ps1 text eol=crlf
+# The QEMU patches are applied with `git apply`; their context lines carry whitespace that must stay byte for byte.
+vm/vmvga/patches/*.patch -text -whitespace
