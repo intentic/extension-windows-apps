@@ -11,29 +11,61 @@
    xwayland-satellite when the image has it, else Wine's own Wayland driver), or this sandbox's own desktop, the X
    display the desktop tools screenshot and drive, drawn on the CPU. DXVK and VKD3D-Proton go into a prefix only where
    its windows would reach the GPU, which is only on the owner's screen. */
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    copyFileSync,
+    cpSync,
+    existsSync,
+    linkSync,
+    lstatSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { catalogPath, installRecipe, loadCatalog } from "../lib/catalog.mjs";
+import { readLnk, splitCommandLine, windowsDirname } from "../lib/lnk.mjs";
 import {
     DESKTOP_MISSING,
     UNAVAILABLE,
     USAGE,
+    appendResult,
     capture,
     desktopDisplay,
     desktopEnv,
     die,
+    download,
+    freeMB,
+    newRunId,
+    ntsync,
     ntsyncRow,
+    onStopSignal,
     parseArgs,
     quiet,
-    run,
+    readRunFile,
+    runAsync,
+    runFilePath,
+    removeRunFile,
     screen,
     screenGpu,
+    sha256File,
+    shQuote,
+    signalStatus,
     slug,
     stateDir,
+    statusArg,
+    statusFile,
     table,
     validName,
     which,
+    writeRunFile,
 } from "../lib/common.mjs";
 
 const TOOL = "winapp";
@@ -44,15 +76,18 @@ const HELP = `winapp: Windows apps in Wine, one prefix per app.
 Usage:
   winapp install <name> <setup.exe|setup.msi> [options] [-- installer args]
   winapp install <name> <app.exe|folder> --portable [--exe <file>]
-  winapp run <name> [<entry>|<program>] [args...] [--screen|--desktop] [-- args]
-  winapp list [--json]
+  winapp install <name> <app.zip> [--exe <file>]   a portable app's archive, unpacked and copied in
+  winapp get <catalog-id> [--name <name>] [--catalog <catalog.json>] [options]
+  winapp run <name> [<entry>|<program>] [args...] [--screen|--desktop] [--run-id <id>] [-- args]
+  winapp stop <name>                 end every program of the app (wineserver -k in its prefix)
+  winapp list [--json] [--sizes]
   winapp tricks <name> <verb>...     winetricks in the app's prefix: dotnet48, corefonts, vcrun2022, win10...
   winapp menu [<name>]               find the app's shortcuts again and rewrite its launcher entries
   winapp remove <name> --yes         delete the prefix, everything installed in it and its launcher entries
-  winapp doctor                      what works in this sandbox and what is missing
+  winapp doctor [--json]             what works in this sandbox and what is missing
 
 Where windows show:
-  --screen    the owner's screen on Intentic OS (on-screen). X11 through xwayland-satellite when the image has it,
+  --screen    the owner's screen on Intentic OS or a Windows PC (on-screen). X11 through xwayland-satellite when the image has it,
               else Wine's own Wayland driver. The GPU draws there, so DXVK/VKD3D apply.
   --desktop   this sandbox's own desktop, the display the desktop tools screenshot and drive. Drawn on the CPU (WineD3D).
   Default: run uses the screen when this sandbox may show windows there, else the desktop. install and tricks
@@ -61,21 +96,33 @@ Where windows show:
 Install options:
   --portable        the file (or folder) is the app itself, not an installer: copied into the prefix
   --exe <file>      the program to put in the launcher when the installer made no Start-menu shortcut
-                    (C:\\..., a path relative to drive_c, or, with a folder and --portable, relative to it)
+                    (C:\\..., a path relative to drive_c, or, with a folder, a .zip or --portable, relative to it)
   --tricks <a,b>    winetricks verbs to run before the installer (dotnet48,corefonts)
   --no-gpu          leave DXVK and VKD3D out even when the GPU path is here
+  --status <file>   keep a JSON status file there while working (phase, download progress, the result)
+  --run-id <id>     the id the results log records this install under (default: a new one)
   --dry-run         print the commands instead of running them
+
+get installs an entry of the curated catalog (catalog/catalog.json, or --catalog, or $WINDOWS_APPS_CATALOG) into a
+prefix named after it (--name for another): it downloads the pinned file into .intentic/local/windows-apps/downloads,
+checks its SHA-256, then installs it with the entry's own winetricks verbs and silent arguments. Only Wine entries
+without kernel anti-cheat; games go through \`games\`, a VM through \`winvm\`.
 
 <program> for run: a launcher entry's id or name, a Windows path (C:\\...), a file path (.exe, .lnk, .msi, .bat),
 a path relative to drive_c, or a Wine builtin (winecfg, regedit, notepad, cmd). An entry made from a Start-menu
-shortcut starts through Wine's \`start\`: its exit status is start's and a console program's output is not shown, so
-run the .exe itself when you need the program's own status or output.
+shortcut starts the program the shortcut names, with its arguments, in its working folder (Wine's \`start /wait /d\`),
+so its exit status is the program's; a console program's output is not shown, so run the .exe itself when you need it.
+A shortcut to something other than a program goes through \`start /unix\`, whose status says nothing about it.
 
 Prefixes live in .intentic/local/windows-apps/prefixes/<name>. Apps run in the foreground until every process of the
-prefix ends: start one the agent should not wait on as a background command.`;
+prefix ends: start one the agent should not wait on as a background command, and end it with winapp stop. While it
+runs, .intentic/local/windows-apps/run/<name>.json says so (list --json shows it), and each install and run appends a
+line to .intentic/local/windows-apps/results.jsonl (exit status, duration, Wine version; never a path).
+doctor --json and list --json answer JSON for programs, and doctor --json exits 0 whatever is missing.`;
 
 const STATE = stateDir();
 const PREFIXES = join(STATE, "prefixes");
+const DOWNLOADS = join(STATE, "downloads");
 const SHARE = join(STATE, "share");
 const APPLICATIONS = join(SHARE, "applications");
 const ICONS = join(SHARE, "icons", "hicolor");
@@ -84,7 +131,7 @@ const DXVK_VERBS = ["dxvk2071", "vkd3d"];
 const WINED3D_OVERRIDES = "d3d8,d3d9,d3d10core,d3d11,dxgi,d3d12,d3d12core=b";
 
 /** @typedef {{ id: string, name: string, kind: "start" | "exe" | "windows", path: string, icon?: string, wmClass?: string }} Entry */
-/** @typedef {{ name: string, created: string, source?: string, exe?: string, gpu: { dxvk: boolean }, entries: Entry[] }} App */
+/** @typedef {{ name: string, created: string, source?: string, exe?: string, catalogId?: string, gpu: { dxvk: boolean }, entries: Entry[] }} App */
 /** @typedef {{ id: string, name: string, kind: Entry["kind"], path: string, icon?: { path: string, size: number }, wmClass?: string }} Found */
 
 /** @param {string} name */
@@ -134,7 +181,7 @@ const needWine = (dryRun) => {
 };
 
 const SCREEN_MISSING =
-    "this sandbox can't show windows on this computer's screen: that needs Intentic OS desktop edition with its screen session running, and the owner letting this sandbox show windows (This computer, Sandbox windows). Use --desktop for this sandbox's own desktop.";
+    "this sandbox can't show windows on this computer's screen: that needs Intentic OS desktop edition with its screen session running and the owner not having turned it off (System settings, Sandbox windows), or a Windows PC running Intentic's engine and the xwayland image pack. Use --desktop for this sandbox's own desktop.";
 
 /** @param {Record<string, boolean>} flag @param {boolean} preferScreen @returns {"screen" | "desktop"} */
 const whereTo = (flag, preferScreen) => {
@@ -158,13 +205,14 @@ const whereTo = (flag, preferScreen) => {
 };
 
 /**
- * Runs `wine <wineArgs>` for one app where it should show, then waits for every process in the prefix to end: an
- * installer or a launcher returns while its children still have windows, and the X11 bridge on the screen lives
- * exactly as long as the command on-screen was given.
+ * The command that runs `wine <wineArgs>` for one app where it should show, then waits for every process in the prefix
+ * to end: an installer or a launcher returns while its children still have windows, and the X11 bridge on the screen
+ * lives exactly as long as the command on-screen was given.
  * @param {"screen" | "desktop"} where @param {string} name @param {string[]} wineArgs
  * @param {{ dryRun: boolean, dxvk?: boolean, env?: Record<string, string | undefined> }} options
+ * @returns {{ command: string, args: string[], env: Record<string, string | undefined> }}
  */
-const launch = (where, name, wineArgs, options) => {
+const launchSpec = (where, name, wineArgs, options) => {
     /** @type {Record<string, string | undefined>} */
     const env = { ...wineEnv(name), ...options.env };
     const inner = ["sh", "-c", 'wine "$@"; status=$?; wineserver -w; exit $status', "winapp", ...wineArgs];
@@ -181,24 +229,84 @@ const launch = (where, name, wineArgs, options) => {
             const given = process.env.WINEDLLOVERRIDES;
             env.WINEDLLOVERRIDES = given === undefined || given === "" ? WINED3D_OVERRIDES : `${given};${WINED3D_OVERRIDES}`;
         }
-        return run("sh", inner.slice(1), { env, dryRun: options.dryRun });
+        return { command: "sh", args: inner.slice(1), env };
     }
     const here = screen();
     if (here.x11) {
-        return run("on-screen", ["--x11", ...inner], { env, dryRun: options.dryRun });
+        return { command: "on-screen", args: ["--x11", ...inner], env };
     }
     note("this image has no xwayland-satellite, so Wine draws through its own Wayland driver; for X11 (more mature) the owner approves `environment propose xwayland --pack`.");
     // Started by the launcher, this already runs on the screen's socket with DISPLAY unset; else on-screen sets that up.
-    return here.under ? run("sh", inner.slice(1), { env, dryRun: options.dryRun }) : run("on-screen", inner, { env, dryRun: options.dryRun });
+    return here.under ? { command: "sh", args: inner.slice(1), env } : { command: "on-screen", args: inner, env };
+};
+
+/** `wine --version` ("wine-12.0-rc2"), or undefined without Wine. */
+const wineVersion = () => (which("wine") === undefined ? undefined : capture("wine", ["--version"]).stdout.trim() || undefined);
+
+/**
+ * Wine's .NET, Wine Mono: the version this Wine asks for and the shared copy of exactly that version, if one is unpacked
+ * where Wine looks for it (its own share/wine/mono, /usr/share/wine/mono, /opt/wine/mono). appwiz.cpl names the
+ * installer it would download (wine-mono-<version>-x86.msi, as UTF-16), which is where the wanted version is read.
+ * Wine accepts no other version, and without one it opens a download dialog, so a version not read means no Mono.
+ * @returns {{ wanted?: string, dir?: string }}
+ */
+const wineMono = () => {
+    const bin = which("wine");
+    if (bin === undefined) {
+        return {};
+    }
+    let home;
+    try {
+        home = resolve(realpathSync(bin), "..", "..");
+    } catch {
+        return {};
+    }
+    let wanted;
+    for (const arch of ["x86_64-windows", "i386-windows"]) {
+        let bytes;
+        try {
+            bytes = readFileSync(join(home, "lib", "wine", arch, "appwiz.cpl"));
+        } catch {
+            continue;
+        }
+        const pattern = /wine-mono-(\d+(?:\.\d+)+)-x86\.msi/;
+        wanted = (pattern.exec(bytes.toString("utf16le")) ?? pattern.exec(bytes.subarray(1).toString("utf16le")) ?? pattern.exec(bytes.toString("latin1")))?.[1];
+        if (wanted !== undefined) {
+            break;
+        }
+    }
+    if (wanted === undefined) {
+        return {};
+    }
+    // The system's places after Wine's own; WINDOWS_APPS_MONO_ROOTS (colon-separated) replaces them, for tests.
+    const system = (process.env.WINDOWS_APPS_MONO_ROOTS ?? "/usr/share/wine/mono:/opt/wine/mono").split(":").filter((one) => one !== "");
+    const dir = [join(home, "share", "wine", "mono"), ...system]
+        .map((root) => join(root, `wine-mono-${wanted}`))
+        .find((one) => existsSync(join(one, "support", "winemono-support.msi")));
+    return dir === undefined ? { wanted } : { wanted, dir };
+};
+
+// A key every Windows has and a new Wine prefix lacks. Squirrel.Windows installers (Discord, and most Electron apps
+// with an Update.exe) read it at the end of the install and, in the versions those apps ship, crash with a
+// NullReferenceException when it is missing: "Installation has failed", after the app was in fact installed.
+const TRAY_NOTIFY_KEY = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\TrayNotify";
+
+/** Whether the prefix's user registry has the TrayNotify key yet (user.reg is text, its key names escaped). @param {string} name */
+const hasTrayNotify = (name) => {
+    try {
+        return readFileSync(join(prefixOf(name), "user.reg"), "utf8").includes("[Software\\\\Classes\\\\Local Settings\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\TrayNotify]");
+    } catch {
+        return false;
+    }
 };
 
 /** winetricks verbs in one app's prefix, unattended, with the sandbox desktop for any window a verb opens. @param {string} name @param {string[]} verbs @param {boolean} dryRun */
-const tricks = (name, verbs, dryRun) => {
+const tricks = async (name, verbs, dryRun) => {
     const display = desktopDisplay();
     if (display === undefined) {
         note(`${DESKTOP_MISSING} Some verbs (the .NET installers) open windows and may fail without one.`);
     }
-    return run("winetricks", ["-q", ...verbs], { env: { ...wineEnv(name), ...(display === undefined ? {} : desktopEnv(display)) }, dryRun });
+    return (await runAsync("winetricks", ["-q", ...verbs], { env: { ...wineEnv(name), ...(display === undefined ? {} : desktopEnv(display)) }, dryRun })).code;
 };
 
 /** A Windows path inside the prefix as a Unix path (C:\\Program Files\\x.exe), else undefined. @param {string} name @param {string} path */
@@ -307,14 +415,24 @@ const discover = (name, exe) => {
             }
         }
     }
-    /** @type {Found[]} */
-    const entries = shortcuts.map(({ rel, path }) => {
+    // One entry per name and program: an app that writes its shortcut twice (Discord: Squirrel's in "Discord Inc",
+    // then its own in Programs) would otherwise show twice. The shallower shortcut stays, in the first one's place; two
+    // shortcuts to one program under different names (an app and its safe mode) both do.
+    /** @type {Map<string, Found>} */
+    const unique = new Map();
+    for (const { rel, path } of shortcuts) {
         const file = join(generated, `${rel}.desktop`);
         const keys = existsSync(file) ? desktopKeys(file) : {};
         const title = keys.Name ?? basename(rel);
         const icon = keys.Icon === undefined ? undefined : extractedIcon(name, keys.Icon);
-        return { id: slug(title), name: title, kind: "start", path, icon, wmClass: keys.StartupWMClass };
-    });
+        const key = `${title.toLowerCase()}\n${(readLnk(path)?.target ?? path).toLowerCase()}`;
+        const kept = unique.get(key);
+        if (kept === undefined || path.split("/").length < kept.path.split("/").length) {
+            unique.set(key, { id: slug(title), name: title, kind: "start", path, icon, wmClass: keys.StartupWMClass });
+        }
+    }
+    /** @type {Found[]} */
+    const entries = [...unique.values()];
     if (exe !== undefined) {
         const path = fromWindowsPath(name, exe) ?? (isAbsolute(exe) ? exe : join(drive, exe));
         if (!existsSync(path)) {
@@ -453,33 +571,25 @@ const writeMenu = (name, found) => {
     return entries;
 };
 
-/** @param {string[]} argv */
-const install = (argv) => {
-    const args = parseArgs(argv, { flags: ["screen", "desktop", "portable", "no-gpu", "dry-run"], options: ["exe", "tricks"] });
-    if ("error" in args) {
-        return die(TOOL, `${args.error}\n${HELP}`, USAGE);
-    }
-    const { positional, flag, option, rest } = args;
-    const [name, source] = positional;
-    if (name === undefined || source === undefined || positional.length > 2) {
-        return die(TOOL, "usage: winapp install <name> <setup.exe|setup.msi|app.exe|folder> [options] [-- installer args]", USAGE);
-    }
-    if (!validName(name)) {
-        return die(TOOL, `"${name}" is not a usable name: lowercase letters, digits, dot, dash and underscore, starting with a letter or digit`, USAGE);
-    }
-    const dryRun = flag["dry-run"] === true;
-    const from = resolve(source);
-    if (!existsSync(from)) {
-        return die(TOOL, `${source}: no such file`, USAGE);
-    }
-    const folder = statSync(from).isDirectory();
-    const portable = flag.portable === true || folder;
+/**
+ * @typedef {{
+ *   name: string, from: string, label: string, folder: boolean, portable: boolean, exe?: string, tricks: string[],
+ *   noGpu: boolean, flag: Record<string, boolean>, installerArgs: string[], dryRun: boolean, catalogId?: string,
+ *   status: ReturnType<typeof statusFile>, runId: string, interactive?: boolean
+ * }} InstallJob
+ */
+
+/**
+ * Installs into one prefix, the part `install` and `get` share once they know what to install: the prefix, DXVK where
+ * the GPU path is here, winetricks verbs, the installer (or the portable program copied in), then launcher entries.
+ * Keeps the status file's phases and appends the results log's install line, whichever way it ends.
+ * @param {InstallJob} job
+ */
+const installInto = async (job) => {
+    const { name, from, folder, portable, dryRun, status } = job;
     const kind = extname(from).toLowerCase();
-    if (!portable && kind !== ".exe" && kind !== ".msi") {
-        return die(TOOL, `${source} is not an installer (.exe or .msi). For a program that needs no installing, pass --portable.`, USAGE);
-    }
     needWine(dryRun);
-    const where = whereTo(flag, false);
+    const where = whereTo(job.flag, false);
     const prefix = prefixOf(name);
     const existing = readApp(name);
     if (existing !== undefined) {
@@ -489,51 +599,105 @@ const install = (argv) => {
         mkdirSync(scratchOf(name), { recursive: true });
     }
 
-    // 1. The prefix. Mono and Gecko are left out: without them on disk Wine asks to download each in a dialog that
-    //    would block an unattended install. .NET apps take real .NET through `--tricks dotnet48` instead.
-    if (!existsSync(join(prefix, "system.reg"))) {
+    // From here on Wine works on the prefix: the results log gets one install line however this ends, a stop included.
+    const started = Date.now();
+    const wine = dryRun ? undefined : wineVersion();
+    let recorded = false;
+    /** @param {number | null} exitCode */
+    const record = (exitCode) => {
+        if (recorded || dryRun) {
+            return;
+        }
+        recorded = true;
+        appendResult({
+            op: "install",
+            at: new Date().toISOString(),
+            runId: job.runId,
+            app: name,
+            ...(job.catalogId === undefined ? {} : { catalogId: job.catalogId }),
+            tier: "wine",
+            host: where === "screen" ? "screen" : "cpu",
+            ...(wine === undefined ? {} : { wine }),
+            exitCode,
+            durationMs: Date.now() - started,
+        });
+    };
+    process.on("exit", (code) => record(code));
+    onStopSignal((signal) => {
+        if (!dryRun && which("wineserver") !== undefined) {
+            quiet("wineserver", ["-k"], { ...process.env, ...wineEnv(name) }, 15_000);
+        }
+        status.fail(signalStatus(signal), `the install of "${name}" was stopped before it finished`);
+        record(null);
+    });
+
+    // 1. The prefix, with Wine's .NET (Wine Mono) when the image has the version this Wine wants unpacked: Wine then
+    //    sets it up from that shared copy (a small support package per prefix), and .NET programs and the installers
+    //    that check for .NET 4.x (Squirrel's, Discord's) run as they come. Without that copy on disk, and always for
+    //    Gecko (Internet Explorer's engine), Wine would ask to download it in a dialog that blocks an unattended
+    //    install, so those are left out; such an app takes `--tricks dotnet48` instead.
+    //    Then the registry keys a Windows has and a new prefix lacks (TRAY_NOTIFY_KEY), also into an older prefix.
+    status.phase("tricks");
+    const fresh = !existsSync(join(prefix, "system.reg"));
+    if (fresh || (!dryRun && !hasTrayNotify(name))) {
         const display = desktopDisplay();
-        const status = run("sh", ["-c", 'wine wineboot --init && wineserver -w', "winapp"], {
-            env: { ...wineEnv(name), WINEDLLOVERRIDES: "mscoree,mshtml=", ...(display === undefined ? {} : desktopEnv(display)) },
+        const mono = wineMono();
+        if (fresh && mono.dir === undefined) {
+            note(
+                mono.wanted === undefined
+                    ? "Wine's .NET (Wine Mono) stays out of this prefix: this Wine does not say which version it wants. A .NET program needs --tricks dotnet48."
+                    : `Wine's .NET (wine-mono-${mono.wanted}) is not unpacked in this image, so it stays out of this prefix: the windows-apps layer adds it at the next rebuild. Until then a .NET program needs --tricks dotnet48.`,
+            );
+        }
+        const boot = fresh ? "wine wineboot --init && " : "";
+        const { code } = await runAsync("sh", ["-c", `${boot}wine reg add "$1" /f >/dev/null && wineserver -w`, "winapp", TRAY_NOTIFY_KEY], {
+            env: {
+                ...wineEnv(name),
+                ...(fresh ? { WINEDLLOVERRIDES: mono.dir === undefined ? "mscoree,mshtml=" : "mshtml=" } : {}),
+                ...(display === undefined ? {} : desktopEnv(display)),
+            },
             dryRun,
         });
-        if (status !== 0) {
-            return die(TOOL, `creating the prefix failed (wineboot exited ${status})`);
+        if (code !== 0) {
+            return die(TOOL, fresh ? `creating the Wine prefix for "${name}" failed (exit status ${code})` : `preparing the Wine prefix of "${name}" failed (exit status ${code})`);
         }
     }
 
     // 2. DXVK (Direct3D 8-11) and VKD3D-Proton (12) to Vulkan, only where the app's windows would reach the GPU.
     const gpu = screenGpu();
     const here = screen();
-    const dxvk = existing?.gpu.dxvk === true || (flag["no-gpu"] !== true && (here.available || here.under) && gpu.ok);
+    const dxvk = existing?.gpu.dxvk === true || (!job.noGpu && (here.available || here.under) && gpu.ok);
     if (dxvk && existing?.gpu.dxvk !== true) {
-        if (tricks(name, DXVK_VERBS, dryRun) !== 0) {
+        if ((await tricks(name, DXVK_VERBS, dryRun)) !== 0) {
             note("installing DXVK/VKD3D failed; the app falls back to WineD3D. Retry with `winapp tricks " + name + " " + DXVK_VERBS.join(" ") + "`.");
         }
     } else if (!dxvk) {
-        const why = flag["no-gpu"] === true ? "--no-gpu" : !(here.available || here.under) ? "no owner's screen here" : gpu.reasons.join("; ");
+        const why = job.noGpu ? "--no-gpu" : !(here.available || here.under) ? "no owner's screen here" : gpu.reasons.join("; ");
         note(`Direct3D stays on WineD3D, drawn on the CPU (${why}).`);
     }
 
     // 3. winetricks verbs the app needs before its installer runs.
-    const verbs = (option.tricks ?? "").split(",").map((verb) => verb.trim()).filter((verb) => verb !== "");
-    if (verbs.length > 0 && tricks(name, verbs, dryRun) !== 0) {
-        return die(TOOL, `winetricks ${verbs.join(" ")} failed; the prefix is kept (winapp tricks ${name} ... to retry, winapp remove ${name} --yes to start over)`);
+    if (job.tricks.length > 0 && (await tricks(name, job.tricks, dryRun)) !== 0) {
+        return die(TOOL, `winetricks ${job.tricks.join(" ")} failed; the prefix is kept (winapp tricks ${name} ... to retry, winapp remove ${name} --yes to start over)`);
     }
 
     // 4. The installer, or the portable program copied in.
-    let exe = option.exe ?? existing?.exe;
-    let status = 0;
+    let exe = job.exe ?? existing?.exe;
+    let code = 0;
     if (portable) {
+        status.phase("installer");
         const target = join(prefix, "drive_c", "apps", name);
         if (folder) {
+            const programs = job.exe !== undefined || !existsSync(from) ? [] : readdirSync(from).filter((file) => file.toLowerCase().endsWith(".exe"));
+            const chosen = job.exe ?? (programs.length === 1 ? programs[0] : undefined);
+            if (chosen === undefined) {
+                return die(TOOL, `${job.label} holds ${programs.length === 0 ? "no" : "several"} .exe files: name the program with --exe <file>`, USAGE);
+            }
+            if (!dryRun && !existsSync(join(from, chosen))) {
+                return die(TOOL, `${job.label} has no ${chosen}`, 1);
+            }
             if (!dryRun) {
                 cpSync(from, target, { recursive: true });
-            }
-            const programs = readdirSync(from).filter((file) => file.toLowerCase().endsWith(".exe"));
-            const chosen = option.exe ?? (programs.length === 1 ? programs[0] : undefined);
-            if (chosen === undefined) {
-                return die(TOOL, `${source} holds ${programs.length === 0 ? "no" : "several"} .exe files: name the program with --exe <file>`, USAGE);
             }
             exe = join(target, chosen);
         } else {
@@ -543,11 +707,16 @@ const install = (argv) => {
             }
             exe = join(target, basename(from));
         }
-        process.stdout.write(`${dryRun ? "would copy" : "copied"} ${source} into ${target}\n`);
+        process.stdout.write(`${dryRun ? "would copy" : "copied"} ${job.label} into ${target}\n`);
     } else {
-        status = launch(where, name, kind === ".msi" ? ["msiexec", "/i", from, ...rest] : [from, ...rest], { dryRun });
-        if (status !== 0) {
-            note(`the installer exited with status ${status} (some do on success, when they start the app at the end); looking for what it installed anyway`);
+        // An installer given no arguments shows its wizard: a person (or the agent, by screenshot) clicks through it,
+        // unless the job says otherwise (a catalog entry whose silentArgs are an empty list runs unattended as it is).
+        const interactive = job.interactive ?? job.installerArgs.length === 0;
+        status.phase("installer", { interactive, windowClass: kind === ".msi" ? "msiexec.exe" : basename(from).toLowerCase() });
+        const spec = launchSpec(where, name, kind === ".msi" ? ["msiexec", "/i", from, ...job.installerArgs] : [from, ...job.installerArgs], { dryRun });
+        code = (await runAsync(spec.command, spec.args, { env: spec.env, dryRun })).code;
+        if (code !== 0) {
+            note(`the installer exited with status ${code} (some do on success, when they start the app at the end); looking for what it installed anyway`);
         }
     }
 
@@ -556,22 +725,286 @@ const install = (argv) => {
         return 0;
     }
     // 5. Launcher entries for what got installed.
+    status.phase("menu");
     const entries = writeMenu(name, discover(name, exe));
+    const catalogId = job.catalogId ?? existing?.catalogId;
     /** @type {App} */
-    const app = { name, created: existing?.created ?? new Date().toISOString(), source: basename(from), exe, gpu: { dxvk }, entries };
+    const app = {
+        name,
+        created: existing?.created ?? new Date().toISOString(),
+        source: basename(from),
+        exe,
+        ...(catalogId === undefined ? {} : { catalogId }),
+        gpu: { dxvk },
+        entries,
+    };
     writeApp(app);
     if (entries.length === 0) {
+        if (code !== 0) {
+            return die(TOOL, `the installer exited with status ${code} and left no Start-menu shortcut: it most likely failed (winapp run ${name} <program> runs what it did install)`, code);
+        }
         note(`no Start-menu shortcut was found. Name the program with \`winapp menu ${name} --exe "C:\\\\Program Files\\\\…\\\\app.exe"\`, or run it with \`winapp run ${name} <path>\`.`);
-        return status === 0 ? 0 : status;
+        return 0;
     }
     process.stdout.write(`installed "${name}": ${entries.map((entry) => `${entry.name} (${entry.id})`).join(", ")}\n`);
     process.stdout.write(`run it: winapp run ${name}${entries.length > 1 ? ` ${entries[0]?.id}` : ""}\n`);
     return 0;
 };
 
+const INSTALL_FLAGS = ["screen", "desktop", "portable", "no-gpu", "dry-run"];
+
+// `steam` names Steam's own run file (run/steam.json, kept by games steam), so no app may take it.
+/** @param {string} name */
+const usableName = (name) => validName(name) && name !== "steam";
+/** @param {string} name */
+const unusableName = (name) =>
+    name === "steam"
+        ? `"steam" is kept for Steam itself (games steam): pick another name with --name`
+        : `"${name}" is not a usable name: lowercase letters, digits, dot, dash and underscore, starting with a letter or digit`;
+
 /** @param {string[]} argv */
-const runApp = (argv) => {
-    const args = parseArgs(argv, { flags: ["screen", "desktop", "dry-run"], options: ["entry"] });
+const install = async (argv) => {
+    const args = parseArgs(argv, { flags: INSTALL_FLAGS, options: ["exe", "tricks", "status", "run-id"] });
+    if ("error" in args) {
+        statusFile(statusArg(argv), "?");
+        return die(TOOL, `${args.error}\n${HELP}`, USAGE);
+    }
+    const { positional, flag, option, rest } = args;
+    const [name, source] = positional;
+    // A dry run keeps no status, like it creates nothing else.
+    const status = statusFile(flag["dry-run"] === true ? undefined : option.status, name ?? "?");
+    if (name === undefined || source === undefined || positional.length > 2) {
+        return die(TOOL, "usage: winapp install <name> <setup.exe|setup.msi|app.exe|folder> [options] [-- installer args]", USAGE);
+    }
+    if (!usableName(name)) {
+        return die(TOOL, unusableName(name), USAGE);
+    }
+    const from = resolve(source);
+    if (!existsSync(from)) {
+        return die(TOOL, `${source}: no such file`, USAGE);
+    }
+    const kind = extname(from).toLowerCase();
+    const dryRun = flag["dry-run"] === true;
+    // A .zip holds a portable app (the catalog's `zip` type, and what Install from file takes): it is unpacked into a
+    // scratch folder and that folder is copied in, as `--portable` does with a folder.
+    let unpacked;
+    if (kind === ".zip" && statSync(from).isFile()) {
+        unpacked = join(STATE, "tmp", `${name}-${process.pid}`, "unpacked");
+        if (dryRun) {
+            process.stdout.write(`would unpack ${from} into ${unpacked}\n`);
+        } else {
+            unzip(from, unpacked);
+            process.on("exit", () => rmSync(dirname(unpacked), { recursive: true, force: true }));
+        }
+    }
+    const folder = unpacked !== undefined || statSync(from).isDirectory();
+    const portable = flag.portable === true || folder;
+    if (!portable && kind !== ".exe" && kind !== ".msi") {
+        return die(TOOL, `${source} is not an installer (.exe or .msi) nor a .zip. For a program that needs no installing, pass --portable.`, USAGE);
+    }
+    return installInto({
+        name,
+        from: unpacked ?? from,
+        label: source,
+        folder,
+        portable,
+        ...(option.exe === undefined ? {} : { exe: option.exe }),
+        tricks: (option.tricks ?? "").split(",").map((verb) => verb.trim()).filter((verb) => verb !== ""),
+        noGpu: flag["no-gpu"] === true,
+        flag,
+        installerArgs: rest,
+        dryRun: flag["dry-run"] === true,
+        status,
+        runId: option["run-id"] ?? newRunId(),
+    });
+};
+
+/** The file name a download is run under, which is what its windows' class reads: the URL's own when it has the right extension. @param {string} url @param {string} fallback @param {string} ext */
+const downloadName = (url, fallback, ext) => {
+    let name = "";
+    try {
+        name = decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "");
+    } catch {
+        // not a URL path we can read
+    }
+    name = name.replace(/[^\w.+()-]+/g, "_");
+    return name.toLowerCase().endsWith(ext) && name.length > ext.length ? name : `${fallback}${ext}`;
+};
+
+/** Unpacks a zip with the first tool this image has. @param {string} archive @param {string} into */
+const unzip = (archive, into) => {
+    mkdirSync(into, { recursive: true });
+    /** @type {[string, string[]][]} */
+    const tools = [
+        ["unzip", ["-q", "-o", archive, "-d", into]],
+        ["bsdtar", ["-x", "-f", archive, "-C", into]],
+        ["7z", ["x", "-y", `-o${into}`, archive]],
+        ["python3", ["-I", "-m", "zipfile", "-e", archive, into]],
+    ];
+    for (const [tool, args] of tools) {
+        if (which(tool) !== undefined) {
+            const result = capture(tool, args);
+            if (result.status !== 0) {
+                return die(TOOL, `unpacking ${basename(archive)} with ${tool} failed: ${(result.stderr || result.stdout).trim().split("\n").pop() ?? `exit status ${result.status}`}`);
+            }
+            return;
+        }
+    }
+    return die(TOOL, "this image has no unzip, bsdtar, 7z or python3 to unpack a zip with", UNAVAILABLE);
+};
+
+/** @param {string[]} argv */
+const get = async (argv) => {
+    const args = parseArgs(argv, { flags: INSTALL_FLAGS.filter((one) => one !== "portable"), options: ["name", "catalog", "status", "run-id"] });
+    if ("error" in args) {
+        statusFile(statusArg(argv), "?");
+        return die(TOOL, `${args.error}\n${HELP}`, USAGE);
+    }
+    const { positional, flag, option } = args;
+    const [id] = positional;
+    const name = option.name ?? id ?? "?";
+    const status = statusFile(flag["dry-run"] === true ? undefined : option.status, name);
+    if (id === undefined || positional.length > 1) {
+        return die(TOOL, "usage: winapp get <catalog-id> [--name <name>] [--catalog <catalog.json>] [--status <file>] [--dry-run]", USAGE);
+    }
+    if (args.rest.length > 0) {
+        return die(TOOL, "winapp get takes the installer's arguments from the catalog entry (install.silentArgs); for your own, use winapp install", USAGE);
+    }
+    const dryRun = flag["dry-run"] === true;
+    const path = catalogPath(option.catalog);
+    /** @type {import("../lib/catalog.mjs").InstallRecipe} */
+    let recipe;
+    try {
+        const entry = loadCatalog(path).find((one) => one.id === id);
+        if (entry === undefined) {
+            return die(TOOL, `the catalog has no entry "${id}" (${path})`, USAGE);
+        }
+        if (entry.antiCheat !== undefined) {
+            return die(TOOL, `"${id}" uses kernel-level anti-cheat, which runs neither in Wine nor in Proton nor in a VM: it cannot be installed here`, UNAVAILABLE);
+        }
+        if (entry.tier !== "wine") {
+            const how = { proton: "games run", steam: "Steam (games steam)", vm: "winvm" }[String(entry.tier)] ?? "another tool";
+            return die(TOOL, `"${id}" is a ${entry.tier ?? "tierless"} entry, not a Wine one: winapp installs only Wine entries (use ${how})`, USAGE);
+        }
+        recipe = installRecipe(entry);
+    } catch (error) {
+        return die(TOOL, /** @type {Error} */ (error).message, 1);
+    }
+    if (!usableName(name)) {
+        return die(TOOL, unusableName(name), USAGE);
+    }
+    needWine(dryRun);
+    onStopSignal((signal) => status.fail(signalStatus(signal), `the install of "${name}" was stopped before it finished`));
+
+    // The download: kept by its hash, so a second install of the same pin reuses it after checking it again.
+    const file = join(DOWNLOADS, `${recipe.sha256}${recipe.ext}`);
+    if (dryRun) {
+        process.stdout.write(`would download ${recipe.url} (sha256 ${recipe.sha256}) to ${file}${existsSync(file) ? " (already there: checked, not fetched)" : ""}\n`);
+    } else {
+        let have = false;
+        if (existsSync(file)) {
+            status.phase("verify");
+            have = (await sha256File(file)) === recipe.sha256;
+            if (!have) {
+                note(`${file} does not match its pinned SHA-256 any more: downloading it again`);
+                rmSync(file, { force: true });
+            }
+        }
+        if (!have) {
+            status.phase("download");
+            process.stderr.write(`${TOOL}: downloading ${recipe.url}\n`);
+            let got;
+            try {
+                got = await download(recipe.url, file, (received, total) => status.progress(received, total));
+            } catch (error) {
+                return die(TOOL, /** @type {Error} */ (error).message, 1);
+            }
+            status.phase("verify");
+            if (got.sha256 !== recipe.sha256) {
+                rmSync(file, { force: true });
+                return die(TOOL, `the download of ${recipe.url} has SHA-256 ${got.sha256}, but the catalog pins ${recipe.sha256}: it was deleted and nothing was installed`, 1);
+            }
+        }
+    }
+
+    // Run under its own file name (an installer's windows carry it as their class), from a scratch directory.
+    const scratch = join(STATE, "tmp", `${name}-${process.pid}`);
+    if (!dryRun) {
+        mkdirSync(scratch, { recursive: true });
+        process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
+    }
+    /** @param {string} as */
+    const staged = (as) => {
+        const target = join(scratch, as);
+        if (!dryRun) {
+            try {
+                linkSync(file, target);
+            } catch {
+                copyFileSync(file, target);
+            }
+        }
+        return target;
+    };
+    const common = {
+        name,
+        noGpu: flag["no-gpu"] === true,
+        flag,
+        dryRun,
+        catalogId: id,
+        status,
+        runId: option["run-id"] ?? newRunId(),
+        tricks: recipe.tricks,
+    };
+    if (recipe.type === "zip") {
+        const into = join(scratch, "unpacked");
+        if (dryRun) {
+            process.stdout.write(`would unpack ${file} into ${into}\n`);
+        } else {
+            status.phase("installer");
+            unzip(file, into);
+        }
+        // A zip that wraps an installer (HxD, itch): `exe` names the installer inside and `silentArgs` its switches, so
+        // it runs like any other installer and the shortcuts it writes become the entries.
+        if (recipe.exe !== undefined && recipe.silentArgs !== undefined) {
+            const inner = recipe.exe.split(/[\\/]/).pop() ?? recipe.exe;
+            return installInto({ ...common, from: join(into, recipe.exe), label: inner, folder: false, portable: false, installerArgs: recipe.silentArgs, interactive: false });
+        }
+        return installInto({ ...common, from: into, label: `the archive of "${id}"`, folder: true, portable: true, ...(recipe.exe === undefined ? {} : { exe: recipe.exe }), installerArgs: [] });
+    }
+    if (recipe.type === "portable-exe") {
+        const as = recipe.exe === undefined ? downloadName(recipe.url, id, ".exe") : (recipe.exe.split(/[\\/]/).pop() ?? `${id}.exe`);
+        return installInto({ ...common, from: staged(as), label: as, folder: false, portable: true, installerArgs: [] });
+    }
+    const as = downloadName(recipe.url, `${id}-setup`, recipe.ext);
+    return installInto({
+        ...common,
+        from: staged(as),
+        label: as,
+        folder: false,
+        portable: false,
+        ...(recipe.exe === undefined ? {} : { exe: recipe.exe }),
+        installerArgs: recipe.silentArgs ?? [],
+        // No silentArgs: a person clicks through it. An empty list: it needs no clicks and takes no switch (Squirrel's).
+        interactive: recipe.silentArgs === undefined,
+    });
+};
+
+/**
+ * How `wine` starts a Start-menu shortcut: the program it names, in its working folder, through `start /wait /d`, which
+ * waits for the program and answers its status. `start` given the .lnk itself returns at once with a status of its own,
+ * so that is only for a shortcut to something other than a local program. @param {string} path
+ */
+const shortcutArgs = (path) => {
+    const link = readLnk(path);
+    if (link === undefined || !/\.exe$/i.test(link.target)) {
+        return ["start", "/wait", "/unix", path];
+    }
+    return ["start", "/wait", "/d", link.workingDir ?? windowsDirname(link.target), link.target, ...splitCommandLine(link.args)];
+};
+
+/** @param {string[]} argv */
+const runApp = async (argv) => {
+    const args = parseArgs(argv, { flags: ["screen", "desktop", "dry-run"], options: ["entry", "run-id"] });
     if ("error" in args) {
         return die(TOOL, `${args.error} (arguments for the program go after --)`, USAGE);
     }
@@ -592,7 +1025,7 @@ const runApp = (argv) => {
     let wineArgs;
     const entry = wanted === undefined ? (entries.length === 1 ? entries[0] : undefined) : entries.find((one) => one.id === wanted || one.name.toLowerCase() === wanted.toLowerCase());
     if (entry !== undefined) {
-        wineArgs = entry.kind === "start" ? ["start", "/wait", "/unix", entry.path] : [entry.path];
+        wineArgs = entry.kind === "start" ? shortcutArgs(entry.path) : [entry.path];
     } else if (wanted === undefined) {
         return die(
             TOOL,
@@ -613,32 +1046,153 @@ const runApp = (argv) => {
         wineArgs = [wanted];
     }
     const where = whereTo(flag, true);
-    return launch(where, name, [...wineArgs, ...programArgs, ...rest], { dryRun, dxvk: app?.gpu.dxvk === true });
+    const spec = launchSpec(where, name, [...wineArgs, ...programArgs, ...rest], { dryRun, dxvk: app?.gpu.dxvk === true });
+    if (dryRun) {
+        return (await runAsync(spec.command, spec.args, { env: spec.env, dryRun })).code;
+    }
+
+    // The run file says the app is running for as long as this command waits on it; the results log gets one line at
+    // the end. A stop (winapp stop, or a signal to this command) ends every program of the prefix and records no exit
+    // status, since nothing crashed.
+    const runId = option["run-id"] ?? newRunId();
+    const started = new Date();
+    const wine = wineVersion();
+    writeRunFile(name, { pid: process.pid, since: started.toISOString(), where, runId, ...(entry !== undefined ? { entry: entry.id } : wanted === undefined ? {} : { entry: wanted }) });
+    let finished = false;
+    /** @param {number | null} exitCode */
+    const finish = (exitCode) => {
+        if (finished) {
+            return;
+        }
+        finished = true;
+        removeRunFile(name, runId);
+        appendResult({
+            op: "run",
+            at: new Date().toISOString(),
+            runId,
+            app: name,
+            ...(app?.catalogId === undefined ? {} : { catalogId: app.catalogId }),
+            tier: "wine",
+            host: where === "screen" ? "screen" : "cpu",
+            ...(wine === undefined ? {} : { wine }),
+            exitCode,
+            durationMs: Date.now() - started.getTime(),
+        });
+    };
+    onStopSignal(() => {
+        quiet("wineserver", ["-k"], { ...process.env, ...wineEnv(name) }, 15_000);
+        finish(null);
+    });
+    const result = await runAsync(spec.command, spec.args, { env: spec.env });
+    // winapp stop removes the run file before it ends the prefix: this run was stopped, not crashed.
+    const stopped = !existsSync(runFilePath(name));
+    finish(result.signal !== null || stopped ? null : result.code);
+    return result.code;
+};
+
+/** @param {string[]} argv */
+const stop = (argv) => {
+    const args = parseArgs(argv, { flags: ["dry-run"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
+    const [name] = args.positional;
+    if (name === undefined || args.positional.length > 1 || !validName(name)) {
+        return die(TOOL, "usage: winapp stop <name>", USAGE);
+    }
+    if (!existsSync(prefixOf(name))) {
+        return die(TOOL, `no app named "${name}"`, USAGE);
+    }
+    const running = readRunFile(name);
+    if (args.flag["dry-run"] === true) {
+        if (running !== undefined) {
+            process.stdout.write(`would end winapp run (pid ${running.pid})\n`);
+        }
+        process.stdout.write(`WINEPREFIX=${shQuote(prefixOf(name))} wineserver -k\n`);
+        return 0;
+    }
+    // The run file goes first, so the winapp run that waits on the app records a stop rather than a crash.
+    rmSync(runFilePath(name), { force: true });
+    if (running !== undefined && running.pid !== process.pid) {
+        try {
+            process.kill(running.pid, "SIGTERM");
+        } catch {
+            // ended between the read and now
+        }
+    }
+    if (which("wineserver") !== undefined) {
+        quiet("wineserver", ["-k"], { ...process.env, ...wineEnv(name) }, 15_000);
+    }
+    process.stdout.write(running === undefined ? `"${name}" was not running (its prefix is stopped now in any case)\n` : `stopped "${name}"\n`);
+    return 0;
+};
+
+/** Bytes a directory takes on disk, symlinks not followed (a prefix links its drives to / and the home). @param {string} dir */
+const diskUsage = (dir) => {
+    let total = 0;
+    const seen = new Set();
+    /** @param {string} path */
+    const visit = (path) => {
+        let stat;
+        try {
+            stat = lstatSync(path);
+        } catch {
+            return;
+        }
+        if (stat.nlink > 1 && !stat.isDirectory()) {
+            const key = `${stat.dev}:${stat.ino}`;
+            if (seen.has(key)) {
+                return;
+            }
+            seen.add(key);
+        }
+        total += stat.blocks * 512;
+        if (stat.isDirectory()) {
+            for (const child of readdirSync(path)) {
+                visit(join(path, child));
+            }
+        }
+    };
+    visit(dir);
+    return total;
 };
 
 /** @param {string[]} argv */
 const list = (argv) => {
-    const args = parseArgs(argv, { flags: ["json"] });
+    const args = parseArgs(argv, { flags: ["json", "sizes"] });
     if ("error" in args) {
         return die(TOOL, args.error, USAGE);
     }
     const names = existsSync(PREFIXES) ? readdirSync(PREFIXES).filter((name) => statSync(join(PREFIXES, name)).isDirectory()).sort() : [];
-    const apps = names.map((name) => ({ name, prefix: prefixOf(name), app: readApp(name) }));
+    const apps = names.map((name) => {
+        const live = readRunFile(name);
+        return {
+            name,
+            prefix: prefixOf(name),
+            app: readApp(name),
+            running: live === undefined ? null : { pid: live.pid, since: live.since, where: live.where, runId: live.runId },
+            ...(args.flag.sizes === true ? { sizeBytes: diskUsage(prefixOf(name)) } : {}),
+        };
+    });
     if (args.flag.json === true) {
-        process.stdout.write(`${JSON.stringify(apps.map(({ name, prefix, app }) => ({ name, prefix, ...(app ?? {}) })), null, 4)}\n`);
+        process.stdout.write(`${JSON.stringify(apps.map(({ name, prefix, app, ...rest }) => ({ name, prefix, ...(app ?? {}), ...rest })), null, 4)}\n`);
         return 0;
     }
     if (apps.length === 0) {
-        process.stdout.write("no Windows apps yet (winapp install <name> <setup.exe>)\n");
+        process.stdout.write("no Windows apps yet (winapp install <name> <setup.exe>, or winapp get <catalog-id>)\n");
         return 0;
     }
     process.stdout.write(
         `${table(
-            apps.map(({ name, app }) => [
+            apps.map(({ name, app, running, ...rest }) => [
                 name,
-                app === undefined
-                    ? "(a prefix winapp did not make)"
-                    : `${app.entries.length === 0 ? "no launcher entry" : app.entries.map((entry) => entry.name).join(", ")}  ·  ${app.gpu.dxvk ? "DXVK/VKD3D" : "WineD3D"}`,
+                [
+                    app === undefined
+                        ? "(a prefix winapp did not make)"
+                        : `${app.entries.length === 0 ? "no launcher entry" : app.entries.map((entry) => entry.name).join(", ")}  ·  ${app.gpu.dxvk ? "DXVK/VKD3D" : "WineD3D"}`,
+                    ...(running === null ? [] : [`running on the ${running.where === "screen" ? "owner's screen" : "sandbox desktop"} since ${running.since}`]),
+                    ...("sizeBytes" in rest ? [`${Math.round(Number(rest.sizeBytes) / 1048576)} MB`] : []),
+                ].join("  ·  "),
             ]),
         )}\n`,
     );
@@ -646,7 +1200,7 @@ const list = (argv) => {
 };
 
 /** @param {string[]} argv */
-const tricksVerb = (argv) => {
+const tricksVerb = async (argv) => {
     const args = parseArgs(argv, { flags: ["dry-run"] });
     if ("error" in args) {
         return die(TOOL, args.error, USAGE);
@@ -661,7 +1215,7 @@ const tricksVerb = (argv) => {
     if (which("winetricks") === undefined && args.flag["dry-run"] !== true) {
         return die(TOOL, "winetricks is not installed yet: the windows-apps image layer needs the owner's approval and a rebuild", UNAVAILABLE);
     }
-    const status = tricks(name, verbs, args.flag["dry-run"] === true);
+    const status = await tricks(name, verbs, args.flag["dry-run"] === true);
     const app = readApp(name);
     if (status === 0 && app !== undefined && verbs.some((verb) => verb.startsWith("dxvk"))) {
         writeApp({ ...app, gpu: { dxvk: true } });
@@ -720,16 +1274,49 @@ const remove = (argv) => {
     return 0;
 };
 
-const doctor = () => {
+/** @param {string[]} argv */
+const doctor = (argv) => {
+    const args = parseArgs(argv, { flags: ["json"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
     const wine = which("wine");
     const version = wine === undefined ? undefined : capture("wine", ["--version"]).stdout.trim();
+    const winetricks = which("winetricks") === undefined ? undefined : capture("winetricks", ["--version"]).stdout.trim().split(" ")[0] || "present";
     const here = screen();
     const gpu = screenGpu();
     const display = desktopDisplay();
+    if (args.flag.json === true) {
+        // src/contract.ts WinappDoctorSchema. It exits 0 whatever is missing: the answer is the JSON.
+        const onScreen = here.available || here.under;
+        const answer = {
+            wine: wine === undefined ? null : version || "wine",
+            winetricks: winetricks ?? null,
+            layer: process.env.WINDOWS_APPS_LAYER === "1",
+            screen: { available: onScreen, gpu: onScreen && gpu.ok },
+            desktop: display === undefined ? { running: false } : { running: true, display },
+            ntsync: ntsync().open,
+            stateDir: STATE,
+            freeMB: freeMB(PREFIXES),
+        };
+        process.stdout.write(`${JSON.stringify(answer, null, 4)}\n`);
+        return 0;
+    }
+    const mono = wineMono();
     /** @type {[string, string][]} */
     const rows = [
         ["wine", wine === undefined ? "missing" : `${version || "?"} (${wine})`],
-        ["winetricks", which("winetricks") === undefined ? "missing" : capture("winetricks", ["--version"]).stdout.trim().split(" ")[0] || "present"],
+        ["winetricks", winetricks ?? "missing"],
+        [
+            ".NET (Wine Mono)",
+            wine === undefined
+                ? "n/a without wine"
+                : mono.dir !== undefined
+                  ? `wine-mono-${mono.wanted} (${mono.dir}): every new prefix gets it`
+                  : mono.wanted !== undefined
+                    ? `missing: wine-mono-${mono.wanted} is not unpacked here (the windows-apps layer adds it at a rebuild); .NET programs need --tricks dotnet48`
+                    : "unknown: this Wine does not say which version it wants; .NET programs need --tricks dotnet48",
+        ],
         ["image layer", process.env.WINDOWS_APPS_LAYER === "1" ? "built with the windows-apps layer" : "not rebuilt with the windows-apps layer yet (Sandbox → Environment)"],
         [
             "owner's screen",
@@ -745,14 +1332,15 @@ const doctor = () => {
         ["ntsync", ntsyncRow("Wine waits on Windows events and locks through wineserver, slower")],
         ["launcher entries", layerReadsShare() ? `read from ${SHARE}` : `${SHARE} is not in XDG_DATA_DIRS until the rebuild; linked into ${userApplications()} meanwhile`],
         ["apps", existsSync(PREFIXES) ? `${readdirSync(PREFIXES).length} in ${PREFIXES}` : `none yet (${PREFIXES})`],
+        ["free space", `${freeMB(PREFIXES)} MB where prefixes live`],
     ];
     process.stdout.write(`${table(rows)}\n`);
     return wine === undefined ? UNAVAILABLE : 0;
 };
 
 const [verb, ...rest] = process.argv.slice(2);
-/** @type {Record<string, (argv: string[]) => number>} */
-const verbs = { install, run: runApp, list, tricks: tricksVerb, menu, remove, doctor };
+/** @type {Record<string, (argv: string[]) => number | Promise<number>>} */
+const verbs = { install, get, run: runApp, stop, list, tricks: tricksVerb, menu, remove, doctor };
 if (verb === undefined || verb === "help" || verb === "--help" || verb === "-h") {
     process.stdout.write(`${HELP}\n`);
     process.exit(verb === undefined ? USAGE : 0);
@@ -766,4 +1354,4 @@ if (own.includes("--help") || own.includes("-h")) {
     process.stdout.write(`${HELP}\n`);
     process.exit(0);
 }
-process.exit(/** @type {(argv: string[]) => number} */ (handler)(rest));
+process.exit(await /** @type {(argv: string[]) => number | Promise<number>} */ (handler)(rest));

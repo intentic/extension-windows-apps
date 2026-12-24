@@ -8,27 +8,40 @@
    has one. Where neither is true (every hosted sandbox) this refuses rather than starting a game nobody could play.
    Proton, the Steam Linux Runtime and Steam live under .intentic/local/windows-apps/games and /steam, so the
    gigabytes they download survive the container being recreated. */
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { catalogPath, loadCatalog } from "../lib/catalog.mjs";
 import {
     DESKTOP_MISSING,
     UNAVAILABLE,
     USAGE,
+    appendResult,
     desktopDisplay,
     desktopEnv,
     die,
+    download,
     gpuRun,
+    newRunId,
+    ntsync,
     ntsyncRow,
+    onStopSignal,
     parseArgs,
+    pidAlive,
+    readRunFile,
+    removeRunFile,
     run,
+    runAsync,
     screen,
     screenGpu,
     slug,
     stateDir,
+    statusArg,
+    statusFile,
     table,
     which,
+    writeRunFile,
 } from "../lib/common.mjs";
+import { parseVdf, vdfGet } from "../lib/vdf.mjs";
 
 const TOOL = "games";
 
@@ -40,9 +53,11 @@ const HELP = `games: Windows games through Proton (umu-launcher), and Steam.
 Usage:
   games run <game.exe> [--proton <version>] [--game-id <umu-id>] [--store <store>] [--prefix <name>]
             [--screen|--desktop] [--dry-run] [-- game args]
-  games steam [--screen|--desktop] [--dry-run] [-- steam args]
+  games steam [--screen|--desktop] [--install-only] [--status <file>] [--dry-run] [-- steam args]
+  games play <steam-app-id> [--screen|--desktop] [--run-id <id>] [--dry-run]
+  games library [--json]             the games Steam has installed, read from its own manifests
   games list
-  games doctor
+  games doctor [--json]
 
 Options for run:
   --proton <v>     UMU-Proton (the default, downloaded on first use), UMU-Latest, GE-Proton, GE-Latest, the name of a
@@ -58,25 +73,39 @@ Where games run (they need a GPU):
   A sandbox with neither (every hosted one) is refused: a 3D game drawn on the CPU is not playable.
 
 Steam is not in the image: games steam downloads Valve's bootstrap (pinned, checked against its SHA-256) into
-.intentic/local/windows-apps/steam and keeps Steam's home there. Its window is X11, so on the owner's screen it needs
-xwayland-satellite (environment propose xwayland --pack).
+.intentic/local/windows-apps/steam and keeps Steam's home there; --install-only stops after that, and --status keeps a
+JSON status file of the download. Its window is X11, so on the owner's screen it needs xwayland-satellite
+(environment propose xwayland --pack). Steam's own window may draw on the CPU on this sandbox's desktop where there is
+no GPU, but the games it starts may not. While Steam runs, .intentic/local/windows-apps/run/steam.json says so.
+
+play starts a game Steam has installed: handed to the running Steam (steam://rungameid/<id>), else Steam starts with
+-applaunch <id> and play stays until Steam exits, as games steam does. When the game ends, a line goes to
+.intentic/local/windows-apps/results.jsonl. doctor --json and library --json answer JSON and exit 0.
 
 ${ANTI_CHEAT}`;
 
 const STATE = stateDir();
 const GAMES = join(STATE, "games");
 const STEAM = join(STATE, "steam");
+const STEAM_HOME = join(STEAM, "home");
+// Steam's client draws its own UI with CEF, which wants a GPU unless told otherwise.
+const CEF_ON_CPU = ["-cef-disable-gpu", "-cef-disable-gpu-compositing"];
 // Valve's launcher package, which unpacks the Steam client into Steam's home on first start and updates it after.
-const STEAM_BOOTSTRAP = {
-    url: "https://repo.steampowered.com/steam/archive/stable/steam_1.0.0.87.tar.gz",
-    sha256: "649375d2f9377f8009aaf3e2ff09978041eb9114897d9c5a3886f1d82e27ba1f",
-};
+// WINDOWS_APPS_STEAM_BOOTSTRAP ("<url> <sha256>") exists for this package's tests only.
+const [testUrl, testSha] = (process.env.WINDOWS_APPS_STEAM_BOOTSTRAP ?? "").split(" ");
+const STEAM_BOOTSTRAP =
+    testUrl !== undefined && testUrl !== "" && testSha !== undefined
+        ? { url: testUrl, sha256: testSha }
+        : {
+              url: "https://repo.steampowered.com/steam/archive/stable/steam_1.0.0.87.tar.gz",
+              sha256: "649375d2f9377f8009aaf3e2ff09978041eb9114897d9c5a3886f1d82e27ba1f",
+          };
 
 /** @param {string} message */
 const note = (message) => process.stderr.write(`${TOOL}: ${message}\n`);
 
 const SCREEN_MISSING =
-    "this sandbox can't show windows on this computer's screen: that needs Intentic OS desktop edition with its screen session running, and the owner letting this sandbox show windows (This computer, Sandbox windows).";
+    "this sandbox can't show windows on this computer's screen: that needs Intentic OS desktop edition with its screen session running and the owner not having turned it off (System settings, Sandbox windows), or a Windows PC running Intentic's engine and the xwayland image pack.";
 
 /** @param {string} why */
 const noGpu = (why) =>
@@ -95,6 +124,11 @@ const whereTo = (flag) => {
     const onScreen = here.available || here.under;
     if (flag.desktop !== true && onScreen) {
         const gpu = screenGpu();
+        // A screen that would draw a game on the CPU (a Windows PC's has no render node) beside a desktop with a GPU: the
+        // game goes where the GPU is, unless the screen was asked for by name.
+        if (!gpu.ok && flag.screen !== true && !here.under && gpuRun().ok) {
+            return "desktop";
+        }
         if (!gpu.ok) {
             die(TOOL, `the owner's screen is here, but a game there would draw on the CPU: ${gpu.reasons.join("; ")}.`, UNAVAILABLE);
         }
@@ -111,12 +145,14 @@ const whereTo = (flag) => {
 };
 
 /**
- * Runs a command where the game draws: on the screen (X11 through the satellite when the image has it, else the
- * Wayland path, which Proton takes when asked) or on this sandbox's desktop through gpu-run.
+ * The command that runs `command` where it draws: on the screen (X11 through the satellite when the image has it, else
+ * the Wayland path, which Proton takes when asked), on this sandbox's desktop through gpu-run, or (`gpu: false`, for
+ * Steam's own window only) on that desktop drawn on the CPU.
  * @param {"screen" | "desktop"} where @param {string[]} command @param {Record<string, string | undefined>} env
- * @param {{ dryRun: boolean }} options
+ * @param {{ dryRun: boolean, gpu?: boolean }} options
+ * @returns {{ command: string, args: string[], env: Record<string, string | undefined> }}
  */
-const launch = (where, command, env, options) => {
+const launchSpec = (where, command, env, options) => {
     if (where === "desktop") {
         const display = desktopDisplay();
         if (display === undefined) {
@@ -125,15 +161,22 @@ const launch = (where, command, env, options) => {
             }
             note(DESKTOP_MISSING);
         }
-        return run("gpu-run", ["--", ...command], { env: { ...env, ...desktopEnv(display ?? ":99") }, dryRun: options.dryRun });
+        const shown = { ...env, ...desktopEnv(display ?? ":99") };
+        return options.gpu === false ? { command: command[0] ?? "", args: command.slice(1), env: shown } : { command: "gpu-run", args: ["--", ...command], env: shown };
     }
     const here = screen();
     if (here.x11) {
-        return run("on-screen", ["--x11", ...command], { env, dryRun: options.dryRun });
+        return { command: "on-screen", args: ["--x11", ...command], env };
     }
     note("this image has no xwayland-satellite, so Proton draws through its experimental Wayland driver (PROTON_ENABLE_WAYLAND=1). If the game misbehaves, the owner approves `environment propose xwayland --pack`.");
     const wayland = { ...env, PROTON_ENABLE_WAYLAND: "1" };
-    return here.under ? run(command[0] ?? "", command.slice(1), { env: wayland, dryRun: options.dryRun }) : run("on-screen", command, { env: wayland, dryRun: options.dryRun });
+    return here.under ? { command: command[0] ?? "", args: command.slice(1), env: wayland } : { command: "on-screen", args: command, env: wayland };
+};
+
+/** @param {"screen" | "desktop"} where @param {string[]} command @param {Record<string, string | undefined>} env @param {{ dryRun: boolean }} options */
+const launch = (where, command, env, options) => {
+    const spec = launchSpec(where, command, env, options);
+    return run(spec.command, spec.args, { env: spec.env, dryRun: options.dryRun });
 };
 
 /** @param {string[]} argv */
@@ -183,11 +226,12 @@ const runGame = (argv) => {
     return launch(where, ["umu-run", program, ...gameArgs, ...rest], env, { dryRun });
 };
 
-/** @param {string} path */
-const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
-
-/** Steam's launcher script: the image's when someone baked Steam in, else Valve's bootstrap unpacked into the workspace. @param {boolean} dryRun */
-const steamCommand = (dryRun) => {
+/**
+ * Steam's launcher script: the image's when someone baked Steam in, else Valve's bootstrap unpacked into the workspace,
+ * downloaded and checked here the first time (its progress into the status file).
+ * @param {boolean} dryRun @param {ReturnType<typeof statusFile>} status
+ */
+const steamCommand = async (dryRun, status) => {
     const system = which("steam");
     if (system !== undefined) {
         return system;
@@ -203,17 +247,22 @@ const steamCommand = (dryRun) => {
     }
     mkdirSync(dir, { recursive: true });
     const archive = join(dir, "steam.tar.gz");
+    status.phase("download");
     process.stdout.write(`downloading Steam's bootstrap (${STEAM_BOOTSTRAP.url})\n`);
-    if (run("curl", ["-fL", "--progress-bar", STEAM_BOOTSTRAP.url, "-o", archive]) !== 0) {
-        return die(TOOL, "downloading Steam failed", 1);
+    let got;
+    try {
+        got = await download(STEAM_BOOTSTRAP.url, archive, (received, total) => status.progress(received, total));
+    } catch (error) {
+        return die(TOOL, `${/** @type {Error} */ (error).message}: Steam is not installed`, 1);
     }
-    const got = sha256(archive);
-    if (got !== STEAM_BOOTSTRAP.sha256) {
+    status.phase("verify");
+    if (got.sha256 !== STEAM_BOOTSTRAP.sha256) {
         rmSync(archive, { force: true });
-        return die(TOOL, `Steam's bootstrap has SHA-256 ${got}, not the pinned ${STEAM_BOOTSTRAP.sha256}: not unpacking it`, 1);
+        return die(TOOL, `Steam's bootstrap has SHA-256 ${got.sha256}, not the pinned ${STEAM_BOOTSTRAP.sha256}: it was deleted, not unpacked`, 1);
     }
+    status.phase("installer");
     if (run("tar", ["-xzf", archive, "-C", dir]) !== 0) {
-        return die(TOOL, "unpacking Steam failed", 1);
+        return die(TOOL, "unpacking Steam's bootstrap failed", 1);
     }
     rmSync(archive, { force: true });
     // steamdeps installs missing system packages through apt and pkexec; this extension's layer brought them instead.
@@ -224,31 +273,329 @@ const steamCommand = (dryRun) => {
     return script;
 };
 
-/** @param {string[]} argv */
-const steam = (argv) => {
-    const args = parseArgs(argv, { flags: ["screen", "desktop", "dry-run"] });
-    if ("error" in args) {
-        return die(TOOL, `${args.error} (arguments for Steam go after --)`, USAGE);
+/** Whether Steam's launcher is here (the image's, or the bootstrap unpacked into the workspace). */
+const steamInstalled = () => which("steam") !== undefined || existsSync(join(STEAM, "launcher", "steam-launcher", "steam"));
+
+/** Whether Steam runs: a games command keeps run/steam.json while it does, and Steam itself writes ~/.steam/steam.pid. */
+const steamRunning = () => {
+    if (readRunFile("steam") !== undefined) {
+        return true;
     }
-    const { flag, rest } = args;
-    const dryRun = flag["dry-run"] === true;
-    const where = whereTo(flag);
+    try {
+        return pidAlive(Number(readFileSync(join(STEAM_HOME, ".steam", "steam.pid"), "utf8").trim()));
+    } catch {
+        return false;
+    }
+};
+
+/** Steam keeps its client, its library and its Protons under HOME: the workspace's, so a recreate keeps them all. @param {boolean} dryRun */
+const steamEnv = (dryRun) => {
+    if (!dryRun) {
+        mkdirSync(STEAM_HOME, { recursive: true });
+    }
+    return { HOME: STEAM_HOME, XDG_DATA_HOME: undefined, XDG_CONFIG_HOME: undefined, XDG_CACHE_HOME: undefined };
+};
+
+/**
+ * Where Steam's own window goes. Unlike a game it may draw on the CPU: on the owner's screen without its GPU, or on
+ * this sandbox's desktop where gpu-run finds no GPU. @param {Record<string, boolean>} flag
+ * @returns {{ where: "screen" | "desktop", gpu: boolean }}
+ */
+const steamWhere = (flag) => {
+    if (flag.screen === true && flag.desktop === true) {
+        return die(TOOL, "pick one of --screen and --desktop", USAGE);
+    }
+    const here = screen();
+    if (flag.desktop !== true && (here.available || here.under)) {
+        return { where: "screen", gpu: screenGpu().ok };
+    }
+    if (flag.screen === true) {
+        return die(TOOL, `${SCREEN_MISSING} Use --desktop for this sandbox's own desktop.`, UNAVAILABLE);
+    }
+    return { where: "desktop", gpu: gpuRun().ok };
+};
+
+/** The catalog entry for a Steam app id, when the catalog has one (best effort: no catalog, no id). @param {number} appId */
+const catalogIdFor = (appId) => {
+    try {
+        return loadCatalog(catalogPath(undefined)).find((entry) => entry.steamAppId === appId)?.id;
+    } catch {
+        return undefined;
+    }
+};
+
+/** Whether a game Steam started is running: Steam starts every game under its reaper, `reaper SteamLaunch AppId=<id> -- …`. @param {number} appId */
+const gameRunning = (appId) => {
+    const wanted = `AppId=${appId}`;
+    let pids = [];
+    try {
+        pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
+    } catch {
+        return false;
+    }
+    return pids.some((pid) => {
+        try {
+            const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+            return args.includes("SteamLaunch") && args.includes(wanted);
+        } catch {
+            return false;
+        }
+    });
+};
+
+/**
+ * Waits for a game Steam was asked to start: until it appears (or `appearWithin` ms pass), then until it ends.
+ * @param {number} appId @param {number} appearWithin @returns {{ ended: Promise<{ ranMs: number } | undefined>, cancel: () => void }}
+ */
+const watchGame = (appId, appearWithin) => {
+    /** @type {ReturnType<typeof setInterval> | undefined} */
+    let timer;
+    const ended = new Promise((done) => {
+        const asked = Date.now();
+        /** @type {number | undefined} */
+        let seen;
+        timer = setInterval(() => {
+            const live = gameRunning(appId);
+            if (live && seen === undefined) {
+                seen = Date.now();
+            } else if (!live && seen !== undefined) {
+                clearInterval(timer);
+                done({ ranMs: Date.now() - seen });
+            } else if (!live && Date.now() - asked > appearWithin) {
+                clearInterval(timer);
+                done(undefined);
+            }
+        }, 2000);
+    });
+    return { ended, cancel: () => clearInterval(timer) };
+};
+
+/**
+ * Runs Steam in the foreground where `place` says, keeping run/steam.json for as long as it runs.
+ * @param {{ where: "screen" | "desktop", gpu: boolean }} place @param {string[]} args @param {boolean} dryRun
+ * @param {ReturnType<typeof statusFile>} status @param {string} runId
+ */
+const runSteam = async (place, args, dryRun, status, runId) => {
     // Checked before anything is downloaded: Steam's window is X11 only, so the screen needs the satellite.
-    if (where === "screen" && !screen().x11) {
-        return die(TOOL, "Steam's window is X11 only, and this image has no xwayland-satellite for the owner's screen: the owner approves `environment propose xwayland --pack` and rebuilds. Or use --desktop where gpu-run finds a GPU.", UNAVAILABLE);
+    if (place.where === "screen" && !screen().x11) {
+        return die(TOOL, "Steam's window is X11 only, and this image has no xwayland-satellite for the owner's screen: the owner approves `environment propose xwayland --pack` and rebuilds. Or use --desktop.", UNAVAILABLE);
     }
-    const command = steamCommand(dryRun);
+    const command = await steamCommand(dryRun, status);
+    status.done();
     if (process.getuid?.() === 0) {
         note("Steam runs here as root, which Valve does not support; if it refuses to start or misbehaves, that is the likely reason.");
     }
-    note(ANTI_CHEAT);
-    const home = join(STEAM, "home");
-    if (!dryRun) {
-        mkdirSync(home, { recursive: true });
+    if (!place.gpu) {
+        note(`no GPU for ${place.where === "screen" ? "the owner's screen" : "this sandbox's desktop"}: Steam's own window draws on the CPU, but the games it starts need a GPU and will not run here (games doctor says what is missing).`);
     }
-    // Steam keeps its client, its library and its Protons under HOME: the workspace's, so a recreate keeps them all.
-    const env = { HOME: home, XDG_DATA_HOME: undefined, XDG_CONFIG_HOME: undefined, XDG_CACHE_HOME: undefined };
-    return launch(where, [command, ...rest], env, { dryRun });
+    note(ANTI_CHEAT);
+    const spec = launchSpec(place.where, [command, ...(place.gpu ? [] : CEF_ON_CPU), ...args], steamEnv(dryRun), { dryRun, gpu: place.gpu });
+    if (dryRun) {
+        return (await runAsync(spec.command, spec.args, { env: spec.env, dryRun })).code;
+    }
+    writeRunFile("steam", { pid: process.pid, since: new Date().toISOString(), where: place.where, runId });
+    onStopSignal(() => removeRunFile("steam", runId));
+    const result = await runAsync(spec.command, spec.args, { env: spec.env });
+    removeRunFile("steam", runId);
+    return result.code;
+};
+
+/** @param {string[]} argv */
+const steam = async (argv) => {
+    const args = parseArgs(argv, { flags: ["screen", "desktop", "dry-run", "install-only"], options: ["status", "run-id"] });
+    if ("error" in args) {
+        statusFile(statusArg(argv), "steam");
+        return die(TOOL, `${args.error} (arguments for Steam go after --)`, USAGE);
+    }
+    const { flag, option, rest } = args;
+    const dryRun = flag["dry-run"] === true;
+    const status = statusFile(dryRun ? undefined : option.status, "steam");
+    if (flag["install-only"] === true) {
+        const command = await steamCommand(dryRun, status);
+        status.done();
+        process.stdout.write(dryRun ? "then: stop, without starting Steam\n" : `Steam's launcher is ready: ${command} (games steam starts it; its first start downloads the client)\n`);
+        return 0;
+    }
+    if (!dryRun && steamRunning()) {
+        // The launcher hands its arguments to the Steam already running, which brings its window up, and returns.
+        status.done();
+        const command = await steamCommand(false, status);
+        return (await runAsync(command, rest, { env: steamEnv(false) })).code;
+    }
+    return runSteam(steamWhere(flag), rest, dryRun, status, option["run-id"] ?? newRunId());
+};
+
+/** @param {string[]} argv */
+const play = async (argv) => {
+    const args = parseArgs(argv, { flags: ["screen", "desktop", "dry-run"], options: ["run-id"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
+    const { positional, flag, option } = args;
+    const [given] = positional;
+    if (given === undefined || positional.length > 1 || !/^[1-9]\d*$/.test(given)) {
+        return die(TOOL, "usage: games play <steam-app-id> (games library lists the installed ones)", USAGE);
+    }
+    const appId = Number(given);
+    const dryRun = flag["dry-run"] === true;
+    // A game needs a GPU wherever Steam's window is.
+    const where = whereTo(flag);
+    const runId = option["run-id"] ?? newRunId();
+    const catalogId = catalogIdFor(appId);
+    const started = Date.now();
+    let recorded = false;
+    /** @param {number | null} exitCode @param {number} durationMs */
+    const record = (exitCode, durationMs) => {
+        if (recorded || dryRun) {
+            return;
+        }
+        recorded = true;
+        appendResult({
+            op: "run",
+            at: new Date().toISOString(),
+            runId,
+            app: `steam-${appId}`,
+            ...(catalogId === undefined ? {} : { catalogId }),
+            tier: "steam",
+            host: where === "screen" ? "screen" : "gpu",
+            exitCode,
+            durationMs,
+        });
+    };
+    if (!dryRun) {
+        onStopSignal(() => record(null, Date.now() - started));
+    }
+
+    if (steamRunning()) {
+        const command = await steamCommand(dryRun, statusFile(undefined, "steam"));
+        const handed = await runAsync(command, [`steam://rungameid/${appId}`], { env: steamEnv(dryRun), dryRun });
+        if (dryRun) {
+            return handed.code;
+        }
+        if (handed.code !== 0) {
+            return die(TOOL, `Steam did not take steam://rungameid/${appId} (its launcher exited with status ${handed.code})`, 1);
+        }
+        process.stdout.write(`handed app ${appId} to the running Steam; waiting for the game to start and end\n`);
+        const game = await watchGame(appId, 10 * 60_000).ended;
+        if (game === undefined) {
+            return die(TOOL, `Steam did not start app ${appId} within 10 minutes: it may be downloading or updating it, or waiting on a dialog in its window`, 1);
+        }
+        // Steam, not this command, is the game's parent, so its exit status is Steam's to know: 0 says it ended on its own.
+        record(0, game.ranMs);
+        return 0;
+    }
+
+    // No Steam running: start it with the game, and stay as games steam does, recording the game when it ends.
+    const watch = dryRun ? undefined : watchGame(appId, Number.POSITIVE_INFINITY);
+    void watch?.ended.then((game) => {
+        if (game !== undefined) {
+            record(0, game.ranMs);
+        }
+    });
+    const code = await runSteam({ where, gpu: true }, ["-applaunch", String(appId)], dryRun, statusFile(undefined, "steam"), newRunId());
+    watch?.cancel();
+    return code;
+};
+
+/** Steam's own folder in its home: where the client installs itself, its steamapps and libraryfolders.vdf. */
+const steamDir = () => {
+    for (const candidate of [join(STEAM_HOME, ".local", "share", "Steam"), join(STEAM_HOME, ".steam", "steam"), join(STEAM_HOME, ".steam", "root")]) {
+        try {
+            return realpathSync(candidate);
+        } catch {
+            // not this one
+        }
+    }
+    return join(STEAM_HOME, ".local", "share", "Steam");
+};
+
+/** @param {string} path */
+const readVdf = (path) => {
+    try {
+        return parseVdf(readFileSync(path, "utf8"));
+    } catch (error) {
+        if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") {
+            note(`${path}: ${/** @type {Error} */ (error).message}; skipped`);
+        }
+        return undefined;
+    }
+};
+
+// Steam installs its own tools as apps: the runtimes games run in, Proton builds and the shared redistributables.
+const NOT_A_GAME = /^(Proton\b|Steam Linux Runtime|Steamworks Common Redistributables|SteamVR\b)/i;
+
+/** The games installed in every Steam library, from Steam's own manifests (src/contract.ts GamesLibrarySchema). */
+const readLibrary = () => {
+    const dir = steamDir();
+    const libraries = [dir];
+    for (const file of [join(dir, "steamapps", "libraryfolders.vdf"), join(dir, "config", "libraryfolders.vdf")]) {
+        const folders = vdfGet(readVdf(file), "libraryfolders");
+        for (const value of typeof folders === "object" ? Object.values(folders) : []) {
+            // Current Steam writes { "path" "…" } per library; older Steam wrote the path as the value itself.
+            const path = typeof value === "string" ? value : vdfGet(value, "path");
+            if (typeof path === "string" && path.startsWith("/")) {
+                libraries.push(path);
+            }
+        }
+    }
+    const seen = new Set();
+    /** @type {{ appId: number, name: string, installDir: string, sizeBytes: number, state: "installed" | "updating", lastPlayed?: string }[]} */
+    const games = [];
+    for (const library of libraries) {
+        let real;
+        try {
+            real = realpathSync(library);
+        } catch {
+            continue;
+        }
+        if (seen.has(real)) {
+            continue;
+        }
+        seen.add(real);
+        const apps = join(real, "steamapps");
+        const manifests = existsSync(apps) ? readdirSync(apps).filter((file) => /^appmanifest_\d+\.acf$/.test(file)).sort() : [];
+        for (const file of manifests) {
+            const state = vdfGet(readVdf(join(apps, file)), "AppState");
+            const appId = Number(vdfGet(state, "appid"));
+            const name = vdfGet(state, "name");
+            const installDir = vdfGet(state, "installdir");
+            if (!Number.isInteger(appId) || appId <= 0 || typeof name !== "string" || typeof installDir !== "string" || NOT_A_GAME.test(name) || appId === 228980) {
+                continue;
+            }
+            const size = Number(vdfGet(state, "SizeOnDisk"));
+            const lastPlayed = Number(vdfGet(state, "LastPlayed"));
+            games.push({
+                appId,
+                name,
+                installDir: join(apps, "common", installDir),
+                sizeBytes: Number.isFinite(size) && size >= 0 ? size : 0,
+                state: Number(vdfGet(state, "StateFlags")) === 4 ? "installed" : "updating",
+                ...(Number.isFinite(lastPlayed) && lastPlayed > 0 ? { lastPlayed: new Date(lastPlayed * 1000).toISOString() } : {}),
+            });
+        }
+    }
+    return { steamDir: dir, installed: steamInstalled(), games };
+};
+
+/** @param {string[]} argv */
+const library = (argv) => {
+    const args = parseArgs(argv, { flags: ["json"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
+    const found = readLibrary();
+    if (args.flag.json === true) {
+        process.stdout.write(`${JSON.stringify(found, null, 4)}\n`);
+        return 0;
+    }
+    if (found.games.length === 0) {
+        process.stdout.write(found.installed ? `Steam has no games installed (${found.steamDir})\n` : "Steam is not installed (games steam fetches it)\n");
+        return 0;
+    }
+    process.stdout.write(
+        `${table(found.games.map((game) => [String(game.appId), `${game.name}  ·  ${game.state}  ·  ${Math.round(game.sizeBytes / 1048576)} MB${game.lastPlayed === undefined ? "" : `  ·  last played ${game.lastPlayed}`}`]))}\n`,
+    );
+    return 0;
 };
 
 /** @param {string} dir */
@@ -268,11 +615,28 @@ const list = () => {
     return 0;
 };
 
-const doctor = () => {
+/** @param {string[]} argv */
+const doctor = (argv) => {
+    const args = parseArgs(argv, { flags: ["json"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
     const here = screen();
     const gpu = screenGpu();
     const lent = gpuRun();
     const onScreen = here.available || here.under;
+    if (args.flag.json === true) {
+        // src/contract.ts GamesDoctorSchema. It exits 0 whatever is missing: the answer is the JSON.
+        const answer = {
+            umu: which("umu-run") ?? null,
+            screen: { available: onScreen, gpu: onScreen && gpu.ok },
+            gpuRun: { available: lent.ok, detail: lent.ok ? "a GPU for this sandbox's desktop" : lent.why },
+            steam: { installed: steamInstalled(), running: steamRunning(), dir: STEAM },
+            ntsync: ntsync().open,
+        };
+        process.stdout.write(`${JSON.stringify(answer, null, 4)}\n`);
+        return 0;
+    }
     /** @type {[string, string][]} */
     const rows = [
         ["umu-run", which("umu-run") ?? "missing (the windows-apps image layer, after the owner approves it and rebuilds)"],
@@ -280,18 +644,21 @@ const doctor = () => {
         ["GPU on the screen", onScreen ? (gpu.ok ? `${gpu.node} with ${gpu.drivers.join(", ")}` : `no: ${gpu.reasons.join("; ")}`) : "n/a"],
         ["gpu-run", lent.ok ? "a GPU for this sandbox's desktop" : lent.why],
         ["ntsync", ntsyncRow("Proton falls back to fsync")],
-        ["Steam", which("steam") ?? (existsSync(join(STEAM, "launcher", "steam-launcher", "steam")) ? `in ${STEAM}` : "not installed (games steam fetches it)")],
+        [
+            "Steam",
+            `${which("steam") ?? (existsSync(join(STEAM, "launcher", "steam-launcher", "steam")) ? `in ${STEAM}` : "not installed (games steam fetches it)")}${steamRunning() ? ", running" : ""}`,
+        ],
         ["anti-cheat", ANTI_CHEAT],
     ];
     process.stdout.write(`${table(rows)}\n`);
     const ready = (onScreen && gpu.ok) || lent.ok;
-    process.stdout.write(ready ? "games can run here.\n" : `${noGpu(onScreen ? gpu.reasons.join("; ") : lent.why)}\n`);
+    process.stdout.write(ready ? "games can run here.\n" : `${noGpu(onScreen ? gpu.reasons.join("; ") : lent.why)}\nSteam's own window still opens on this sandbox's desktop, drawn on the CPU (games steam --desktop).\n`);
     return ready ? 0 : UNAVAILABLE;
 };
 
 const [verb, ...rest] = process.argv.slice(2);
-/** @type {Record<string, (argv: string[]) => number>} */
-const verbs = { run: runGame, steam, list, doctor };
+/** @type {Record<string, (argv: string[]) => number | Promise<number>>} */
+const verbs = { run: runGame, steam, play, library, list, doctor };
 if (verb === undefined || verb === "help" || verb === "--help" || verb === "-h") {
     process.stdout.write(`${HELP}\n`);
     process.exit(verb === undefined ? USAGE : 0);
@@ -305,4 +672,4 @@ if (own.includes("--help") || own.includes("-h")) {
     process.stdout.write(`${HELP}\n`);
     process.exit(0);
 }
-process.exit(/** @type {(argv: string[]) => number} */ (handler)(rest));
+process.exit(await /** @type {(argv: string[]) => number | Promise<number>} */ (handler)(rest));

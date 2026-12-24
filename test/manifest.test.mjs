@@ -47,12 +47,44 @@ const runs = (content) => {
     return found;
 };
 
-test(`the manifest declares the three contributions this extension is made of, and no UI`, () => {
+test(`the manifest declares the CLIs, the skill, the image fragment, the Windows apps source and its one setting`, () => {
     assert.equal(manifest.publisher, `intentic`);
     assert.equal(manifest.name, `windows-apps`);
-    assert.deepEqual(Object.keys(manifest.contributes).sort(), [`agent`, `bin`, `environment`]);
+    // The schema check is src/manifest.test.ts (vitest): the published schema strips `appSources` until it knows the
+    // point, so the declaration is checked against the intentic monorepo's schema where that is beside this package.
+    assert.deepEqual(Object.keys(manifest.contributes).sort(), [`agent`, `appSources`, `bin`, `environment`, `modelRoles`, `settings`]);
+    // The backend that answers the core Apps view for this source; there is no browser half, since the core's Apps view
+    // replaced the rail view this extension used to draw.
+    assert.equal(manifest.server, `dist/server.js`);
     assert.equal(manifest.entry, undefined);
-    assert.equal(manifest.permissions, undefined);
+    assert.deepEqual(manifest.contributes.appSources, { label: `Windows apps`, files: [`.exe`, `.msi`, `.zip`] });
+    // `api.problems`, which Fix starts its agent through, arrives with extension API 2.92.0.
+    assert.equal(manifest.engines.intentic, `^2.92.0`);
+    const [setting, ...others] = manifest.contributes.settings;
+    assert.equal(others.length, 0);
+    // Sharing compatibility results is opt-in: off until the owner turns it on.
+    assert.equal(setting.key, `shareResults`);
+    assert.equal(setting.type, `boolean`);
+    assert.equal(setting.default, false);
+    // The one job the backend's agent turns name (Fix), so the owner can put it on a model setup.
+    assert.deepEqual(
+        manifest.contributes.modelRoles.map((role) => role.id),
+        [`windows-apps-fix`],
+    );
+});
+
+test(`the manifest's permissions name routes by method and path`, () => {
+    const { permissions } = manifest;
+    // The backend's whole daemon reach: the desktop's windows (Open answers the app's window) and starting Fix's agent.
+    assert.deepEqual([...permissions.daemon].sort(), [`GET /system/desktop`, `POST /agent`]);
+    for (const route of permissions.daemon) {
+        assert.match(route, /^(GET|POST|PUT|PATCH|DELETE) \/\S+$/, route);
+    }
+    // No browser half, so no sandbox reach.
+    assert.equal(permissions.sandbox, undefined);
+    assert.equal(typeof permissions.work, `boolean`);
+    // Signing the opt-in reports as this sandbox.
+    assert.deepEqual(permissions.identity, [`sign`]);
 });
 
 test(`the image fragment is RUN/ENV only, so the daemon will accept it`, () => {
@@ -85,12 +117,21 @@ test(`every download in the fragment is checked against a pinned SHA-256`, () =>
     assert.match(fragment, /sha256sum -c -/);
 });
 
-test(`Wine is pinned to one WineHQ release, both halves, and the 32-bit architecture is on`, () => {
+test(`Wine is pinned to one WineHQ build, both halves, and the 32-bit architecture is on`, () => {
     assert.match(fragment, /dpkg --add-architecture i386/);
-    assert.match(fragment, /wine=\d+\.\d+\.\d+\.\d+~trixie-\d+;/);
-    for (const name of [`winehq-stable`, `wine-stable`, `wine-stable-amd64`, `wine-stable-i386:i386`]) {
+    // A stable release (11.0.0.0~trixie-1) or a development one (12.0~rc2~trixie-1), and the packages of that branch.
+    const pin = /wine=(\d+\.\d+(?:\.\d+\.\d+)?(?:~rc\d+)?)~trixie-\d+;/.exec(fragment);
+    assert.ok(pin !== null, `an exact Wine pin`);
+    const branch = /\.\d+\.\d+$/.test(pin[1]) ? `stable` : `devel`;
+    for (const name of [`winehq-${branch}`, `wine-${branch}`, `wine-${branch}-amd64`, `wine-${branch}-i386:i386`]) {
         assert.ok(fragment.includes(`"${name}=$wine"`), name);
     }
+    // Wine's .NET in one version, unpacked where Wine looks for a shared copy, and the build checks that this Wine asks
+    // for exactly that version (Wine accepts no other, and bin/winapp only lets a prefix have Mono when it matches).
+    assert.match(fragment, /mono=\d+\.\d+\.\d+;/);
+    assert.match(fragment, /wine-mono\/\$mono\/wine-mono-\$mono-x86\.tar\.xz/);
+    assert.match(fragment, /tar -xJf "\$dir\/wine-mono\.tar\.xz" -C \/usr\/share\/wine\/mono;/);
+    assert.match(fragment, /grep -qaP .*wine-mono-%s-x86\.msi.*appwiz\.cpl/s);
     // i386 Mesa must match the amd64 Mesa already installed, version for version.
     assert.match(fragment, /\$p:amd64\$\{v:\+=\$v\} \$p:i386\$\{v:\+=\$v\}/);
     assert.match(fragment, /mesa-vulkan-drivers/);

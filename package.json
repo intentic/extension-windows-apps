@@ -1,12 +1,28 @@
 {
     "name": "intentic-windows-apps",
-    "version": "0.1.0",
-    "description": "Windows apps and games where there is no Windows underneath: Wine prefixes per app, Proton through umu-launcher, and a Windows VM with D3D11 on the host GPU",
+    "version": "0.3.0",
+    "description": "Windows apps and games where there is no Windows underneath: the \"Windows apps\" source of the Apps view, Wine prefixes per app, Proton through umu-launcher, and a Windows VM with D3D11 on the host GPU",
     "license": "MIT",
     "private": true,
     "type": "module",
     "packageManager": "pnpm@12.10.1",
     "scripts": {
-        "test": "node --test test/*.test.mjs"
+        "build": "vite build --config vite.server.config.ts",
+        "typecheck": "tsc --noEmit -p tsconfig.json",
+        "test": "vitest run && node --test test/*.test.mjs",
+        "verify": "pnpm run build && pnpm run typecheck && pnpm run test"
+    },
+    "dependencies": {
+        "@intentic/base": "^1.469.0",
+        "@intentic/extension-api": "^1.469.0",
+        "@intentic/sandbox-contract": "^1.469.0",
+        "zod": "^4.5.4"
+    },
+    "devDependencies": {
+        "@intentic/extension-manifest": "^1.469.0",
+        "@types/node": "^24.13.2",
+        "typescript": "^5.9.3",
+        "vite": "^8.2.0",
+        "vitest": "^4.1.10"
     }
 }

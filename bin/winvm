@@ -24,16 +24,23 @@ import {
     desktopDisplay,
     desktopEnv,
     die,
+    onStopSignal,
     parseArgs,
+    pidAlive,
     renderNode,
     renderVendor,
     run,
+    runAsync,
     screen,
+    signalStatus,
     stateDir,
+    statusArg,
+    statusFile,
     table,
     validName,
     vendorName,
     which,
+    writeAtomic,
 } from "../lib/common.mjs";
 
 const TOOL = "winvm";
@@ -41,9 +48,10 @@ const TOOL = "winvm";
 const HELP = `winvm: a Windows VM with Direct3D 11 on this computer's GPU (dockur/windows + QEMU vmvga patched for vGPU 11).
 
 Usage:
-  winvm doctor                         what this needs, what is here, and the next step for each miss
+  winvm doctor [--json]                what this needs, what is here, and the next step for each miss
   winvm create [--name <vm>] [--version 11|10|<dockur VERSION>] [--iso <your.iso>] [--ram 8G] [--cpus 4]
-               [--disk 128G] [--no-gpu] [--render-node /dev/dri/renderD128] [--dry-run] [-- docker create args]
+               [--disk 128G] [--no-gpu] [--render-node /dev/dri/renderD128] [--status <file>] [--dry-run]
+               [-- docker create args]
   winvm start|stop|status [--name <vm>]
   winvm logs [--name <vm>] [--vmvga] [--tail <n>]
   winvm display [--screen|--desktop] [--name <vm>] [--dry-run] [-- FreeRDP args]
@@ -55,7 +63,9 @@ The VM is named "windows" unless --name says otherwise.
 create builds the patched image the first time (it compiles QEMU: tens of minutes, so run it in the background), then
 creates and starts the VM. Windows downloads from Microsoft for --version, or installs from your own --iso. It is not
 activated: the licence is yours, entered in Windows (Settings, Activation). --no-gpu makes a 2D VM on stock dockur,
-for a host without a usable GPU or the KVM VMware backdoor.
+for a host without a usable GPU or the KVM VMware backdoor. With --status <file> it keeps a JSON status file (build,
+download, boot, done or failed) and stays until Windows answers on RDP, so the file follows the whole first install.
+doctor --json answers JSON (checks, readiness, VMs) and exits 0.
 
 display shows the VM over RDP on this sandbox's loopback: --screen on the owner's screen (sdl-freerdp3 through
 on-screen), --desktop on this sandbox's own desktop (xfreerdp3). It runs until the window closes.
@@ -74,7 +84,8 @@ const STATE = stateDir();
 const VMS = join(STATE, "vms");
 const RECIPE = join(EXTENSION_DIR, "vm", "vmvga");
 const SCRIPT = join(EXTENSION_DIR, "vm", "guest", "install-vmware-svga3d.ps1");
-const KVM = "/dev/kvm";
+// The variable exists for this package's tests only.
+const KVM = process.env.WINDOWS_APPS_KVM ?? "/dev/kvm";
 const BACKDOOR = "/sys/module/kvm/parameters/enable_vmware_backdoor";
 
 // The settings winvm-graphics' `dockur configure --gpu vmvga` writes for WDDM 2.0: vGPU 11, the VMware backdoor port,
@@ -167,19 +178,21 @@ const checks = (want) => {
     const vendor = node === undefined ? undefined : renderVendor(node);
     const door = backdoor();
     const rows = [
-        { name: "x86-64 Linux", ok: process.platform === "linux" && process.arch === "x64", detail: `${process.platform}/${process.arch}`, fix: "dockur's Windows images and the patched QEMU are x86-64 only." },
-        { name: "/dev/kvm", ok: readable(KVM), detail: existsSync(KVM) ? (readable(KVM) ? "read/write" : "present, not ours to open") : "missing", fix: KVM_FIX },
-        { name: "Docker", ok: docker.ok, detail: docker.detail, fix: DOCKER_FIX },
+        { id: "x86-64", name: "x86-64 Linux", ok: process.platform === "linux" && process.arch === "x64", detail: `${process.platform}/${process.arch}`, fix: "dockur's Windows images and the patched QEMU are x86-64 only." },
+        { id: "kvm", name: "/dev/kvm", ok: readable(KVM), detail: existsSync(KVM) ? (readable(KVM) ? "read/write" : "present, not ours to open") : "missing", fix: KVM_FIX },
+        { id: "docker", name: "Docker", ok: docker.ok, detail: docker.detail, fix: DOCKER_FIX },
     ];
     if (want.gpu) {
         rows.push(
             {
+                id: "backdoor",
                 name: "VMware backdoor",
                 ok: door === "Y",
                 detail: door === undefined ? "unknown (kvm's parameters are not visible here)" : `enable_vmware_backdoor=${door}`,
                 fix: BACKDOOR_FIX,
             },
             {
+                id: "render-node",
                 name: "GPU render node",
                 ok: node !== undefined && vendor !== "0x10de",
                 detail: node === undefined ? "none" : `${node}, ${vendorName(vendor)}${vendor === "0x1002" ? " (the verified vendor)" : vendor === "0x8086" ? " (untested)" : ""}`,
@@ -191,6 +204,7 @@ const checks = (want) => {
         );
     }
     rows.push({
+        id: "freerdp",
         name: "FreeRDP 3",
         ok: which("xfreerdp3") !== undefined || which("sdl-freerdp3") !== undefined,
         detail: [which("xfreerdp3"), which("sdl-freerdp3")].filter((path) => path !== undefined).join(", ") || "missing",
@@ -199,8 +213,65 @@ const checks = (want) => {
     return rows;
 };
 
-const doctor = () => {
+/** @param {string} name */
+const creatingPath = (name) => join(vmDir(name), "creating.json");
+
+/** The live `winvm create` working on `name`, from the file it keeps while it works. @param {string} name @returns {{ pid: number, gpu: boolean } | undefined} */
+const creating = (name) => {
+    try {
+        const file = JSON.parse(readFileSync(creatingPath(name), "utf8"));
+        if (pidAlive(file.pid)) {
+            return file;
+        }
+        rmSync(creatingPath(name), { force: true });
+    } catch {
+        // none
+    }
+    return undefined;
+};
+
+/** @typedef {{ name: string, state: "running" | "stopped" | "creating" | "missing", gpu: boolean }} VmRow */
+
+/** Every VM, with its state as Docker has it (src/contract.ts WinvmDoctorSchema's vms). */
+const vmStates = () => {
+    const docker = dockerState().ok;
+    return (existsSync(VMS) ? readdirSync(VMS).sort() : []).flatMap((name) => {
+        const vm = readVm(name);
+        const making = creating(name);
+        if (making !== undefined) {
+            return /** @type {VmRow[]} */ ([{ name, state: "creating", gpu: vm?.gpu ?? making.gpu }]);
+        }
+        if (vm === undefined) {
+            return [];
+        }
+        const status = docker ? containerStatus(vm.container) : undefined;
+        /** @type {"running" | "stopped" | "missing"} */
+        const state = docker && status === undefined ? "missing" : status?.status === "running" || status?.status === "restarting" ? "running" : "stopped";
+        return /** @type {VmRow[]} */ ([{ name, state, gpu: vm.gpu }]);
+    });
+};
+
+// What a 2D VM needs; a D3D11 one needs the GPU rows as well. FreeRDP only shows a VM, it does not make one.
+const NO_GPU_NEEDS = ["x86-64", "kvm", "docker"];
+const GPU_NEEDS = [...NO_GPU_NEEDS, "backdoor", "render-node"];
+
+/** @param {string[]} argv */
+const doctor = (argv) => {
+    const args = parseArgs(argv, { flags: ["json"] });
+    if ("error" in args) {
+        return die(TOOL, args.error, USAGE);
+    }
     const rows = checks({ gpu: true });
+    if (args.flag.json === true) {
+        const ok = (/** @type {string} */ id) => rows.find((row) => row.id === id)?.ok === true;
+        const answer = {
+            checks: rows.map((row) => ({ id: row.id, label: row.name, ok: row.ok, detail: row.detail, ...(row.ok ? {} : { fix: row.fix }) })),
+            ready: { gpu: GPU_NEEDS.every(ok), noGpu: NO_GPU_NEEDS.every(ok) },
+            vms: vmStates(),
+        };
+        process.stdout.write(`${JSON.stringify(answer, null, 4)}\n`);
+        return 0;
+    }
     /** @type {[string, string][]} */
     const out = rows.map((row) => [row.name, `${row.ok ? "ok" : "MISSING"}  ${row.detail}`]);
     if (dockerState().ok) {
@@ -219,8 +290,7 @@ const doctor = () => {
     for (const row of missing) {
         process.stdout.write(`- ${row.name}: ${row.fix}\n`);
     }
-    const blocking = missing.filter((row) => row.name !== "VMware backdoor" && row.name !== "GPU render node" && row.name !== "FreeRDP 3");
-    if (blocking.length === 0) {
+    if (missing.every((row) => !NO_GPU_NEEDS.includes(row.id))) {
         process.stdout.write("A 2D VM works already: winvm create --no-gpu\n");
     }
     return UNAVAILABLE;
@@ -234,7 +304,11 @@ const portFree = (port) =>
         server.listen(port, "127.0.0.1", () => server.close(() => done(true)));
     });
 
-/** @param {number} port */
+// An RDP connection request (TPKT, X.224 CR, RDP negotiation asking for TLS or CredSSP). Docker's port proxy accepts a
+// TCP connection before Windows listens, so only an answer to this says RDP is up.
+const RDP_REQUEST = Buffer.from([0x03, 0x00, 0x00, 0x13, 0x0e, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00, 0x03, 0x00, 0x00, 0x00]);
+
+/** Whether Windows answers RDP on a loopback port. @param {number} port @returns {Promise<boolean>} */
 const answers = (port) =>
     new Promise((done) => {
         const socket = connect({ host: "127.0.0.1", port });
@@ -242,9 +316,11 @@ const answers = (port) =>
             socket.destroy();
             done(ok);
         };
-        socket.setTimeout(1500, () => finish(false));
-        socket.once("connect", () => finish(true));
+        socket.setTimeout(3000, () => finish(false));
+        socket.once("connect", () => socket.write(RDP_REQUEST));
+        socket.once("data", (data) => finish(data[0] === 0x03 && data[1] === 0x00));
         socket.once("error", () => finish(false));
+        socket.once("end", () => finish(false));
     });
 
 /** The first port from `start` this sandbox's loopback has free and no other VM has taken. @param {number} start @param {Set<number>} taken */
@@ -269,16 +345,18 @@ const containerStatus = (container) => {
 
 /** @param {string[]} argv */
 const create = async (argv) => {
-    const args = parseArgs(argv, { flags: ["no-gpu", "dry-run"], options: ["name", "version", "iso", "ram", "cpus", "disk", "render-node"] });
+    const args = parseArgs(argv, { flags: ["no-gpu", "dry-run"], options: ["name", "version", "iso", "ram", "cpus", "disk", "render-node", "status"] });
     if ("error" in args) {
+        statusFile(argv.includes("--dry-run") ? undefined : statusArg(argv), "windows");
         return die(TOOL, args.error, USAGE);
     }
     const { flag, option, rest } = args;
     const name = option.name ?? "windows";
+    const dryRun = flag["dry-run"] === true;
+    const status = statusFile(dryRun ? undefined : option.status, name);
     if (!validName(name)) {
         return die(TOOL, `"${name}" is not a usable name: lowercase letters, digits, dot, dash and underscore`, USAGE);
     }
-    const dryRun = flag["dry-run"] === true;
     const previous = readVm(name);
     const container = `intentic-winvm-${name}`;
     const gpu = previous?.gpu ?? flag["no-gpu"] !== true;
@@ -331,10 +409,17 @@ const create = async (argv) => {
     if (previous !== undefined) {
         note(`recreating the container of "${name}" on its existing disk (${join(dir, "storage")})`);
     }
+    if (!dryRun) {
+        // While this works, doctor --json lists the VM as creating.
+        writeAtomic(creatingPath(name), `${JSON.stringify({ pid: process.pid, gpu })}\n`);
+        process.on("exit", () => rmSync(creatingPath(name), { force: true }));
+        onStopSignal((signal) => status.fail(signalStatus(signal), `winvm create "${name}" was stopped before it finished${containerStatus(container) === undefined ? "" : ` (the VM's container is kept: winvm status --name ${name}, winvm remove --name ${name})`}`));
+    }
 
     if (gpu && (dryRun || capture("docker", ["image", "inspect", vm.image]).status !== 0)) {
+        status.phase("build");
         process.stdout.write(`building ${vm.image}: QEMU with the vmvga patches on ${dockurBase()}. The first build compiles QEMU and takes tens of minutes.\n`);
-        if (run("docker", ["build", "-t", vm.image, RECIPE], { env: { DOCKER_BUILDKIT: "1" }, dryRun }) !== 0) {
+        if ((await runAsync("docker", ["build", "-t", vm.image, RECIPE], { env: { DOCKER_BUILDKIT: "1" }, dryRun })).code !== 0) {
             return die(TOOL, "building the patched image failed (its log is above)");
         }
     }
@@ -392,6 +477,9 @@ const create = async (argv) => {
     if (run("docker", ["start", container], { dryRun }) !== 0) {
         return die(TOOL, "the VM was created but did not start (winvm logs)");
     }
+    if (option.status !== undefined && !dryRun) {
+        return watchFirstBoot(vm, status);
+    }
     process.stdout.write(
         [
             `"${name}" is ${dryRun ? "what would start" : "starting"}: ${gpu ? "Direct3D 11 through vmvga on the host GPU" : "2D, no 3D acceleration"}.`,
@@ -403,6 +491,41 @@ const create = async (argv) => {
         ].join("\n"),
     );
     return 0;
+};
+
+/**
+ * Follows a new VM from `docker start` until Windows answers RDP, for the status file: dockur's log says when it
+ * downloads Windows and when QEMU boots it (the unattended install runs in that boot), and an RDP answer says Windows
+ * is up. Best effort: a VM on an existing disk goes straight to boot. @param {Vm} vm @param {ReturnType<typeof statusFile>} status
+ */
+const watchFirstBoot = async (vm, status) => {
+    const deadline = Date.now() + 3 * 60 * 60_000;
+    let phase = "boot";
+    status.phase(phase);
+    process.stdout.write(`"${vm.name}" started; waiting for Windows to answer on RDP (127.0.0.1:${vm.rdpPort}). dockur's console: http://127.0.0.1:${vm.webPort}\n`);
+    for (;;) {
+        const state = containerStatus(vm.container);
+        if (state === undefined || (state.status !== "running" && state.status !== "restarting")) {
+            return die(TOOL, `the VM "${vm.name}" stopped while Windows was being set up (${state === undefined ? "its container is gone" : state.status}): winvm logs --name ${vm.name} says why`);
+        }
+        if (await answers(vm.rdpPort)) {
+            status.done();
+            process.stdout.write(`Windows answers on RDP: winvm display --name ${vm.name}${vm.gpu ? `, then winvm guest-tools --name ${vm.name}` : ""}\n`);
+            return 0;
+        }
+        const log = capture("docker", ["logs", "--tail", "60", vm.container]);
+        const lines = `${log.stdout}\n${log.stderr}`.split("\n").filter((line) => /(Requesting|Downloading|Extracting|Building|Adding|Booting|Windows started)/i.test(line));
+        const last = lines.at(-1) ?? "";
+        const now = /(Requesting|Downloading|Extracting|Building|Adding)/i.test(last) && !/Booting|Windows started/i.test(last) ? "download" : "boot";
+        if (now !== phase) {
+            phase = now;
+            status.phase(phase);
+        }
+        if (Date.now() > deadline) {
+            return die(TOOL, `Windows in "${vm.name}" did not answer on RDP within 3 hours: winvm logs --name ${vm.name}, or dockur's console at http://127.0.0.1:${vm.webPort}`);
+        }
+        await new Promise((done) => setTimeout(done, 5000));
+    }
 };
 
 /** @param {Record<string, string>} option */
@@ -489,7 +612,7 @@ const display = async (argv) => {
     const here = screen();
     const where = flag.screen === true || (flag.desktop !== true && (here.available || here.under)) ? "screen" : "desktop";
     if (where === "screen" && !here.available && !here.under) {
-        return die(TOOL, "this sandbox can't show windows on this computer's screen (Intentic OS desktop edition, with the owner letting it show windows). Use --desktop.", UNAVAILABLE);
+        return die(TOOL, "this sandbox can't show windows on this computer's screen (Intentic OS desktop edition where the owner has not turned it off, or a Windows PC running Intentic's engine and the xwayland image pack). Use --desktop.", UNAVAILABLE);
     }
     if (!dryRun && !(await answers(vm.rdpPort))) {
         note(`RDP on 127.0.0.1:${vm.rdpPort} is not answering yet (winvm status). Trying anyway.`);

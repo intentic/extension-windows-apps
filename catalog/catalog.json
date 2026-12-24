@@ -1,0 +1,1330 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-10T03:35:36.113Z",
+  "sources": [
+    {
+      "id": "intentic",
+      "name": "Intentic",
+      "url": "https://intentic.dev",
+      "licence": "Proprietary",
+      "attribution": "Compatibility verdicts are hand-tested by Intentic on its own sandboxes."
+    },
+    {
+      "id": "winget",
+      "name": "winget-pkgs",
+      "url": "https://github.com/microsoft/winget-pkgs",
+      "licence": "MIT",
+      "attribution": "Installer URLs, SHA-256 pins and versions come from microsoft/winget-pkgs manifests (MIT License), Copyright (c) Microsoft Corporation."
+    },
+    {
+      "id": "protondb",
+      "name": "ProtonDB",
+      "url": "https://github.com/bdefore/protondb-data",
+      "licence": "ODbL-1.0 (database) / DbCL-1.0 (contents)",
+      "attribution": "Compatibility tiers and report counts derive from ProtonDB (protondb.com) report data, used under the Open Database License; tier figures additionally reflect ProtonDB's public summaries API, which publishes no licence."
+    },
+    {
+      "id": "steam",
+      "name": "Steam",
+      "url": "https://store.steampowered.com",
+      "licence": "Valve Steam Subscriber Agreement",
+      "attribution": "Game titles and app IDs are Valve's; Steam is a trademark of Valve Corporation."
+    }
+  ],
+  "entries": [
+    {
+      "id": "steam",
+      "name": "Steam",
+      "kind": "store",
+      "category": "Stores",
+      "summary": "Valve's games store and launcher; installs and updates your Steam library.",
+      "color": "#1b2838",
+      "icon": "steam",
+      "homepage": "https://store.steampowered.com",
+      "tier": "steam",
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "winget": "Valve.Steam"
+    },
+    {
+      "id": "gog-galaxy",
+      "name": "GOG Galaxy",
+      "kind": "store",
+      "category": "Stores",
+      "summary": "GOG's games client; DRM-free installs with automatic updates.",
+      "color": "#8b46ff",
+      "icon": "gogdotcom",
+      "homepage": "https://www.gog.com/galaxy",
+      "tier": "wine",
+      "install": {
+        "url": "https://content-system.gog.com/open_link/download?path=/open/galaxy/client/setup_galaxy_2.1.10.56.exe",
+        "sha256": "ec1ef3744a6ba365c022d5e114a482b74ff0496e00a91924ebdae401e2c9291b",
+        "version": "2.1.10.56",
+        "type": "exe",
+        "silentArgs": [
+          "/VERYSILENT",
+          "/SUPPRESSMSGBOXES",
+          "/NORESTART",
+          "/SP-"
+        ],
+        "sizeMB": 342,
+        "winget": "GOG.Galaxy"
+      },
+      "winget": "GOG.Galaxy",
+      "verdicts": {
+        "cpu": "broken",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "GalaxyClient.exe crashes at start.",
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "broken"
+        }
+      ]
+    },
+    {
+      "id": "epic-games-launcher",
+      "name": "Epic Games Launcher",
+      "kind": "store",
+      "category": "Stores",
+      "summary": "Epic's games store and launcher for Unreal Engine titles.",
+      "color": "#2f2f2f",
+      "icon": "epicgames",
+      "homepage": "https://store.epicgames.com",
+      "tier": "wine",
+      "install": {
+        "url": "https://epicgames-download1.akamaized.net/Builds/UnrealEngineLauncher/Installers/Windows/EpicInstaller-20.3.3.msi?launcherfilename=EpicInstaller-20.3.3.msi",
+        "sha256": "d55d79710edfeaa107a62f2ea007bec1eeeac8b715a43c2ba3858eec7bc60337",
+        "version": "1.3.210.0",
+        "type": "msi",
+        "silentArgs": [
+          "/qn"
+        ],
+        "sizeMB": 264,
+        "winget": "EpicGames.EpicGamesLauncher"
+      },
+      "winget": "EpicGames.EpicGamesLauncher",
+      "verdicts": {
+        "cpu": "issues",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "Opens to its own update prompt; the store itself was not reached in testing.",
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "issues"
+        }
+      ]
+    },
+    {
+      "id": "battle-net",
+      "name": "Battle.net",
+      "kind": "store",
+      "category": "Stores",
+      "summary": "Blizzard's launcher for World of Warcraft, Diablo, Overwatch and more.",
+      "color": "#00aeff",
+      "icon": "battledotnet",
+      "homepage": "https://www.blizzard.com/apps/battle-net/desktop",
+      "tier": "wine",
+      "install": {
+        "url": "https://downloader.battle.net/download/getInstaller?os=win&installer=Battle.net-Setup.exe",
+        "sha256": "f4643a2086c0cecb1ab68cc601bf38c1a0a6f7ef5914ad03375cc9449385bec6",
+        "version": "2.0.0.4232",
+        "type": "exe",
+        "sizeMB": 5,
+        "winget": "Blizzard.BattleNet"
+      },
+      "winget": "Blizzard.BattleNet",
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "Installer is a downloader stub with no documented silent switches."
+    },
+    {
+      "id": "itch",
+      "name": "itch",
+      "kind": "store",
+      "category": "Stores",
+      "summary": "itch.io's desktop app for buying and installing indie games.",
+      "color": "#ff5c5c",
+      "icon": "itchdotio",
+      "homepage": "https://itch.io/app",
+      "tier": "wine",
+      "install": {
+        "url": "https://broth.itch.zone/install-itch/windows-amd64/1.31.0+808e1c8/archive/default",
+        "sha256": "4d0e2f46efefebe90a5cf4920c5b88ba93623dc2400c7733fa50d5c89dc698d5",
+        "version": "26.22.0",
+        "type": "zip",
+        "exe": "itch-setup.exe",
+        "silentArgs": [
+          "--silent"
+        ],
+        "sizeMB": 7,
+        "winget": "ItchIo.Itch"
+      },
+      "winget": "ItchIo.Itch",
+      "verdicts": {
+        "cpu": "issues",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "Its installer opens the app when done; the install finishes once you close it.",
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "issues"
+        }
+      ]
+    },
+    {
+      "id": "ea-app",
+      "name": "EA app",
+      "kind": "store",
+      "category": "Stores",
+      "summary": "Electronic Arts' launcher for EA Play and Origin-era titles.",
+      "color": "#e1251b",
+      "icon": "ea",
+      "homepage": "https://www.ea.com/ea-app",
+      "tier": "wine",
+      "install": {
+        "url": "https://origin-a.akamaihd.net/EA-Desktop-Client-Download/installer-releases/EAappInstaller-13.836.0.6349-16817646.exe",
+        "sha256": "a9874bfe31f058559a5a85b3b0dc349d8bc7f21df9b86092938471264cab54fd",
+        "version": "13.836.0.6349",
+        "type": "exe",
+        "silentArgs": [
+          "/passive",
+          "/norestart"
+        ],
+        "sizeMB": 2,
+        "winget": "ElectronicArts.EADesktop"
+      },
+      "winget": "ElectronicArts.EADesktop",
+      "verdicts": {
+        "cpu": "broken",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "Its installer had not finished after 20 minutes.",
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "broken"
+        }
+      ]
+    },
+    {
+      "id": "ubisoft-connect",
+      "name": "Ubisoft Connect",
+      "kind": "store",
+      "category": "Stores",
+      "summary": "Ubisoft's launcher for its game catalogue and Ubisoft+.",
+      "color": "#0070ff",
+      "icon": "ubisoft",
+      "homepage": "https://www.ubisoft.com/en-us/ubisoft-connect",
+      "tier": "wine",
+      "install": {
+        "url": "https://static3.cdn.ubi.com/orbit/launcher_installer/UbisoftConnectInstaller.exe",
+        "sha256": "b8ea1cad19af2d73501d0e6cd808065003d327b99a6adf7496dee787ba6c9ddb",
+        "version": "175.4.0.13459",
+        "type": "exe",
+        "silentArgs": [
+          "/S"
+        ],
+        "sizeMB": 263,
+        "winget": "Ubisoft.Connect"
+      },
+      "winget": "Ubisoft.Connect",
+      "verdicts": {
+        "cpu": "issues",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "Its window opened blank on the CPU desktop.",
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "issues"
+        }
+      ]
+    },
+    {
+      "id": "notepad-plus-plus",
+      "name": "Notepad++",
+      "kind": "app",
+      "category": "Development",
+      "summary": "Popular source-code editor and Notepad replacement.",
+      "color": "#4e9a06",
+      "icon": "notepadplusplus",
+      "homepage": "https://notepad-plus-plus.org",
+      "tier": "wine",
+      "install": {
+        "url": "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.9.1/npp.8.9.9.1.Installer.x64.exe",
+        "sha256": "ce3267f5c4e7e42f847e00f4b20234da6150647203033cdde34a69593efc3152",
+        "version": "8.9.9.1",
+        "type": "exe",
+        "silentArgs": [
+          "/S"
+        ],
+        "sizeMB": 7,
+        "winget": "Notepad++.Notepad++"
+      },
+      "winget": "Notepad++.Notepad++",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "7zip",
+      "name": "7-Zip",
+      "kind": "app",
+      "category": "Utilities",
+      "summary": "Free archiver for 7z, zip, tar and many other formats.",
+      "color": "#d32f2f",
+      "icon": "7zip",
+      "homepage": "https://www.7-zip.org",
+      "tier": "wine",
+      "install": {
+        "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe",
+        "sha256": "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec",
+        "version": "26.06",
+        "type": "exe",
+        "silentArgs": [
+          "/S"
+        ],
+        "sizeMB": 2,
+        "winget": "7zip.7zip"
+      },
+      "winget": "7zip.7zip",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "irfanview",
+      "name": "IrfanView",
+      "kind": "app",
+      "category": "Media",
+      "summary": "Fast image viewer and editor for dozens of formats.",
+      "color": "#3b82f6",
+      "homepage": "https://www.irfanview.com",
+      "tier": "wine",
+      "install": {
+        "url": "https://download.fileforum.com/download/967963863-1/iview476_x64_setup.exe",
+        "sha256": "a2fd831e3962222c6ccb9db0d0de301c976a71df49763d82b9d82282480befb1",
+        "version": "4.76",
+        "type": "exe",
+        "exe": "C:\\Program Files\\IrfanView\\i_view64.exe",
+        "silentArgs": [
+          "/silent"
+        ],
+        "sizeMB": 5,
+        "winget": "IrfanSkiljan.IrfanView"
+      },
+      "winget": "IrfanSkiljan.IrfanView",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "foobar2000",
+      "name": "foobar2000",
+      "kind": "app",
+      "category": "Media",
+      "summary": "Highly customisable music player for Windows.",
+      "color": "#333333",
+      "icon": "foobar2000",
+      "homepage": "https://www.foobar2000.org",
+      "tier": "wine",
+      "install": {
+        "url": "https://www.foobar2000.org/files/foobar2000-x64_v2.26.3.exe",
+        "sha256": "b8a92891013d3af81ee7b51393e85e963dc099e7e4958f8cf392bfa252425183",
+        "version": "2.26.3",
+        "type": "exe",
+        "silentArgs": [
+          "/S"
+        ],
+        "sizeMB": 8,
+        "winget": "PeterPawlowski.foobar2000"
+      },
+      "winget": "PeterPawlowski.foobar2000",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "winscp",
+      "name": "WinSCP",
+      "kind": "app",
+      "category": "Internet",
+      "summary": "Graphical SFTP, SCP and FTP client for Windows.",
+      "color": "#4a90d9",
+      "homepage": "https://winscp.net",
+      "tier": "wine",
+      "install": {
+        "url": "https://sourceforge.net/projects/winscp/files/WinSCP/6.7.1/WinSCP-6.7.1-Setup.exe/download",
+        "sha256": "95ea85587c30ac6dd0c4b8148e16971f7854a6eee9e68298bf007566ebbe7603",
+        "version": "6.7.1",
+        "type": "exe",
+        "silentArgs": [
+          "/VERYSILENT",
+          "/SUPPRESSMSGBOXES",
+          "/NORESTART",
+          "/SP-"
+        ],
+        "sizeMB": 13,
+        "winget": "WinSCP.WinSCP"
+      },
+      "winget": "WinSCP.WinSCP",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "putty",
+      "name": "PuTTY",
+      "kind": "app",
+      "category": "Internet",
+      "summary": "SSH, Telnet and serial client; the classic Windows terminal tool.",
+      "color": "#43b02a",
+      "homepage": "https://www.chiark.greenend.org.uk/~sgtatham/putty/",
+      "tier": "wine",
+      "install": {
+        "url": "https://the.earth.li/~sgtatham/putty/0.85/w64/putty-64bit-0.85-installer.msi",
+        "sha256": "2213ebacf962b709411d654a40087508a694756bc4e41c5a1c24ad86596b2511",
+        "version": "0.85.0.0",
+        "type": "msi",
+        "silentArgs": [
+          "/qn"
+        ],
+        "sizeMB": 4,
+        "winget": "PuTTY.PuTTY"
+      },
+      "winget": "PuTTY.PuTTY",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "hxd",
+      "name": "HxD",
+      "kind": "app",
+      "category": "Utilities",
+      "summary": "Fast hex editor and disk editor for Windows.",
+      "color": "#2471a3",
+      "homepage": "https://mh-nexus.de/en/hxd/",
+      "tier": "wine",
+      "install": {
+        "url": "https://mh-nexus.de/downloads/HxDSetup.zip",
+        "sha256": "5065041c7b03c24b9533a5b32b33db58f2b4924cd84bed41834ff2db51c1cb7c",
+        "version": "2.5",
+        "type": "zip",
+        "exe": "HxDSetup.exe",
+        "silentArgs": [
+          "/VERYSILENT",
+          "/SUPPRESSMSGBOXES",
+          "/NORESTART",
+          "/SP-"
+        ],
+        "sizeMB": 3,
+        "winget": "MHNexus.HxD"
+      },
+      "winget": "MHNexus.HxD",
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "Download is a zip wrapping HxDSetup.exe (Inno); extract and run it once."
+    },
+    {
+      "id": "sumatrapdf",
+      "name": "SumatraPDF",
+      "kind": "app",
+      "category": "Utilities",
+      "summary": "Lightweight open-source PDF, XPS, DjVu and CBZ reader.",
+      "color": "#e53935",
+      "homepage": "https://www.sumatrapdfreader.org",
+      "tier": "wine",
+      "install": {
+        "url": "https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64-install.exe",
+        "sha256": "1eee71cccd2ea6e94d5bcea54ee2f759844da3e1a0ee2f6045035b1d17b94381",
+        "version": "3.6.1",
+        "type": "exe",
+        "silentArgs": [
+          "-s"
+        ],
+        "sizeMB": 11,
+        "winget": "SumatraPDF.SumatraPDF"
+      },
+      "winget": "SumatraPDF.SumatraPDF",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "everything",
+      "name": "Everything",
+      "kind": "app",
+      "category": "Utilities",
+      "summary": "Instant file-name search for all of your NTFS drives.",
+      "color": "#f5a623",
+      "homepage": "https://www.voidtools.com",
+      "tier": "wine",
+      "install": {
+        "url": "https://www.voidtools.com/Everything-1.4.1.1032.x64.msi",
+        "sha256": "4e7a80885aab8566b750c56a2a2b3e7c3c1f4920bcc53777e07f5eeb9e1f7485",
+        "version": "1.4.1.1032",
+        "type": "msi",
+        "silentArgs": [
+          "/qn"
+        ],
+        "sizeMB": 2,
+        "winget": "voidtools.Everything"
+      },
+      "winget": "voidtools.Everything",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "xnview-mp",
+      "name": "XnView MP",
+      "kind": "app",
+      "category": "Media",
+      "summary": "Browser and converter for 500+ image formats.",
+      "color": "#43a047",
+      "homepage": "https://www.xnview.com/en/xnview-mp",
+      "tier": "wine",
+      "install": {
+        "url": "https://download.xnview.com/old_versions/XnView_MP/XnView_MP-1.12.3-win-x64.exe",
+        "sha256": "ec9129b1262ade2df8c5b6e4d71edf223b99576a3a6e74398c76802b36aa9d81",
+        "version": "1.12.3.0",
+        "type": "exe",
+        "silentArgs": [
+          "/VERYSILENT",
+          "/SUPPRESSMSGBOXES",
+          "/NORESTART",
+          "/SP-"
+        ],
+        "sizeMB": 72,
+        "winget": "XnSoft.XnViewMP"
+      },
+      "winget": "XnSoft.XnViewMP",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "autohotkey",
+      "name": "AutoHotkey",
+      "kind": "app",
+      "category": "Utilities",
+      "summary": "Scripting language for keyboard shortcuts and Windows automation.",
+      "color": "#1f6feb",
+      "icon": "autohotkey",
+      "homepage": "https://www.autohotkey.com",
+      "tier": "wine",
+      "install": {
+        "url": "https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.33/AutoHotkey_2.0.33_setup.exe",
+        "sha256": "1c732251b7fa979f243b49223c1fbde510ebce4c2ec54e0f85fb1625368095d8",
+        "version": "2.0.33",
+        "type": "exe",
+        "silentArgs": [
+          "/silent"
+        ],
+        "sizeMB": 4,
+        "winget": "AutoHotkey.AutoHotkey"
+      },
+      "winget": "AutoHotkey.AutoHotkey",
+      "verdicts": {
+        "cpu": "issues",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "The Dash shortcut shows an “Invalid arg” error.",
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "issues"
+        }
+      ]
+    },
+    {
+      "id": "process-explorer",
+      "name": "Process Explorer",
+      "kind": "app",
+      "category": "Utilities",
+      "summary": "Advanced Task Manager: processes, DLLs, handles and CPU graphs.",
+      "color": "#0078d4",
+      "homepage": "https://learn.microsoft.com/sysinternals/downloads/process-explorer",
+      "tier": "wine",
+      "install": {
+        "url": "https://download.sysinternals.com/files/ProcessExplorer.zip",
+        "sha256": "6de3a2e79344720eadb5751817d5eaa35b8fdd5541fbc25e08f21f69e3884a22",
+        "version": "17.22",
+        "type": "zip",
+        "exe": "procexp64.exe",
+        "sizeMB": 4,
+        "winget": "Microsoft.Sysinternals.ProcessExplorer"
+      },
+      "winget": "Microsoft.Sysinternals.ProcessExplorer",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "mirc",
+      "name": "mIRC",
+      "kind": "app",
+      "category": "Internet",
+      "summary": "Classic IRC client for Windows.",
+      "color": "#f5a623",
+      "shelf": "chat",
+      "homepage": "https://www.mirc.com",
+      "tier": "wine",
+      "install": {
+        "url": "https://www.mirc.com/downloads/mirc/49/mirc783.exe",
+        "sha256": "c4e001b16aefb94158c6ee0324491b843639548fe5facbb04a03f45b7e3847a9",
+        "version": "7.83",
+        "type": "exe",
+        "silentArgs": [
+          "/S"
+        ],
+        "sizeMB": 4,
+        "winget": "mIRC.mIRC"
+      },
+      "winget": "mIRC.mIRC",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "discord",
+      "name": "Discord",
+      "kind": "app",
+      "category": "Internet",
+      "summary": "Voice, video and text chat for friends and communities.",
+      "color": "#5865f2",
+      "icon": "discord",
+      "shelf": "chat",
+      "homepage": "https://discord.com",
+      "tier": "wine",
+      "install": {
+        "url": "https://stable.dl2.discordapp.net/distro/app/stable/win/x64/1.0.9274/DiscordSetup.exe",
+        "sha256": "8cd197b8fdc0620dbf7aa15484bdd68f63536bce7ce6e290e301742de47bcb1e",
+        "version": "1.0.9274",
+        "type": "exe",
+        "silentArgs": [],
+        "sizeMB": 158,
+        "winget": "Discord.Discord"
+      },
+      "winget": "Discord.Discord",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "Squirrel installer: unattended with no switch; --silent skips the first start Discord needs.",
+      "tested": [
+        {
+          "at": "2026-12-16",
+          "wine": "wine-12.0-rc2",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "paintdotnet",
+      "name": "Paint.NET",
+      "kind": "app",
+      "category": "Media",
+      "summary": "Free image and photo editor for Windows.",
+      "color": "#e67e22",
+      "shelf": "design",
+      "homepage": "https://www.getpaint.net",
+      "tier": "wine",
+      "install": {
+        "url": "https://github.com/paintdotnet/release/releases/download/v5.2.1/paint.net.5.2.1.portable.x64.zip",
+        "sha256": "1796ca08747513530982f6f6a8bca05327f399268253557604abbe56f80abb40",
+        "version": "5.2.1",
+        "type": "zip",
+        "exe": "paintdotnet.exe",
+        "sizeMB": 143,
+        "winget": "dotPDN.PaintDotNet"
+      },
+      "winget": "dotPDN.PaintDotNet",
+      "verdicts": {
+        "cpu": "broken",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "Crashes at start with an unhandled .NET exception.",
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "broken"
+        }
+      ]
+    },
+    {
+      "id": "keepass",
+      "name": "KeePass",
+      "kind": "app",
+      "category": "Utilities",
+      "summary": "Local password manager; your database stays on your machine.",
+      "color": "#43a047",
+      "homepage": "https://keepass.info",
+      "tier": "wine",
+      "install": {
+        "url": "https://sourceforge.net/projects/keepass/files/KeePass%202.x/2.62/KeePass-2.62.msi/download",
+        "sha256": "9130dc16dfdabebbc1e8b584e4ed8b00c70040929327fbf9b648b3b9e12c27f1",
+        "version": "2.62.0",
+        "type": "msi",
+        "silentArgs": [
+          "/qn"
+        ],
+        "sizeMB": 3,
+        "winget": "DominikReichl.KeePass"
+      },
+      "winget": "DominikReichl.KeePass",
+      "verdicts": {
+        "cpu": "broken",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "Drew no window in testing (it is a .NET program).",
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "broken"
+        }
+      ]
+    },
+    {
+      "id": "vlc",
+      "name": "VLC media player",
+      "kind": "app",
+      "category": "Media",
+      "summary": "Free media player that opens almost anything, plus a converter.",
+      "color": "#ff7900",
+      "icon": "vlcmediaplayer",
+      "homepage": "https://www.videolan.org/vlc/",
+      "tier": "wine",
+      "install": {
+        "url": "https://download.videolan.org/pub/videolan/vlc/3.0.24/win64/vlc-3.0.24-win64.exe",
+        "sha256": "d711e1e1fe52052748c39080c7dce63f6b7e4c315efedf1774a3f1957b782ff3",
+        "version": "3.0.24",
+        "type": "exe",
+        "silentArgs": [
+          "/S"
+        ],
+        "sizeMB": 46,
+        "winget": "VideoLAN.VLC"
+      },
+      "winget": "VideoLAN.VLC",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "audacity",
+      "name": "Audacity",
+      "kind": "app",
+      "category": "Media",
+      "summary": "Free audio editor and recorder.",
+      "color": "#2d8cf0",
+      "icon": "audacity",
+      "homepage": "https://www.audacityteam.org",
+      "tier": "wine",
+      "install": {
+        "url": "https://github.com/audacity/audacity/releases/download/Audacity-4.0.2/audacity-win-4.0.2-x86_64.msi",
+        "sha256": "ff6cad670befee96fee563056965fa5e17bfa8c7ea3aba10c461c18799409e22",
+        "version": "4.0.2.263060742",
+        "type": "msi",
+        "silentArgs": [
+          "/qn"
+        ],
+        "sizeMB": 50,
+        "winget": "Audacity.Audacity"
+      },
+      "winget": "Audacity.Audacity",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "winrar",
+      "name": "WinRAR",
+      "kind": "app",
+      "category": "Utilities",
+      "summary": "Archiver for RAR and ZIP with solid compression.",
+      "color": "#2f7af6",
+      "homepage": "https://www.rarlab.com",
+      "tier": "wine",
+      "install": {
+        "url": "https://www.rarlab.com/rar/winrar-x64-723.exe",
+        "sha256": "8ff0daf3ed564cc743c0e23ff2e253997ffc74460f9673f0b6dd037b2db4ce7b",
+        "version": "7.23.0",
+        "type": "exe",
+        "silentArgs": [
+          "-s1"
+        ],
+        "sizeMB": 4,
+        "winget": "RARLab.WinRAR"
+      },
+      "winget": "RARLab.WinRAR",
+      "verdicts": {
+        "cpu": "works",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "tested": [
+        {
+          "at": "2026-12-10",
+          "wine": "wine-11.0",
+          "host": "cpu",
+          "verdict": "works"
+        }
+      ]
+    },
+    {
+      "id": "pubg",
+      "name": "PUBG: Battlegrounds",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Battle-royale shooter; BattlEye anti-cheat blocks Proton.",
+      "color": "#f7b500",
+      "icon": "pubg",
+      "homepage": "https://store.steampowered.com/app/578080",
+      "tier": "steam",
+      "steamAppId": 578080,
+      "umuId": "umu-578080",
+      "requires": {
+        "gpu": true
+      },
+      "antiCheat": "kernel",
+      "community": {
+        "protondb": {
+          "tier": "borked",
+          "reports": 128
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "destiny-2",
+      "name": "Destiny 2",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Bungie's live-service looter shooter; kernel anti-cheat.",
+      "color": "#b9c4d0",
+      "homepage": "https://store.steampowered.com/app/1085660",
+      "tier": "steam",
+      "steamAppId": 1085660,
+      "umuId": "umu-1085660",
+      "requires": {
+        "gpu": true
+      },
+      "antiCheat": "kernel",
+      "community": {
+        "protondb": {
+          "tier": "borked",
+          "reports": 161
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "elden-ring",
+      "name": "Elden Ring",
+      "kind": "game",
+      "category": "Games",
+      "summary": "FromSoftware's open-world action RPG.",
+      "color": "#b08d57",
+      "homepage": "https://store.steampowered.com/app/1245620",
+      "tier": "steam",
+      "steamAppId": 1245620,
+      "umuId": "umu-1245620",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "gold",
+          "reports": 1960
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "baldurs-gate-3",
+      "name": "Baldur's Gate 3",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Larian's Dungeons & Dragons RPG epic.",
+      "color": "#6b5b95",
+      "homepage": "https://store.steampowered.com/app/1086940",
+      "tier": "steam",
+      "steamAppId": 1086940,
+      "umuId": "umu-1086940",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "gold",
+          "reports": 1475
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "cyberpunk-2077",
+      "name": "Cyberpunk 2077",
+      "kind": "game",
+      "category": "Games",
+      "summary": "CD Projekt Red's open-world RPG set in Night City.",
+      "color": "#fcee0b",
+      "homepage": "https://store.steampowered.com/app/1091500",
+      "tier": "steam",
+      "steamAppId": 1091500,
+      "umuId": "umu-1091500",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "gold",
+          "reports": 2503
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "red-dead-redemption-2",
+      "name": "Red Dead Redemption 2",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Rockstar's western outlaw epic in open-world detail.",
+      "color": "#a0522d",
+      "homepage": "https://store.steampowered.com/app/1174180",
+      "tier": "steam",
+      "steamAppId": 1174180,
+      "umuId": "umu-1174180",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "gold",
+          "reports": 1376
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "gta-v",
+      "name": "Grand Theft Auto V",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Rockstar's Los Santos sandbox; GTA Online uses BattlEye.",
+      "color": "#7ec850",
+      "homepage": "https://store.steampowered.com/app/271590",
+      "tier": "steam",
+      "steamAppId": 271590,
+      "umuId": "umu-271590",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "gold",
+          "reports": 1531
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "skyrim",
+      "name": "The Elder Scrolls V: Skyrim",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Bethesda's dragon-slaying open-world RPG.",
+      "color": "#5d7a9c",
+      "homepage": "https://store.steampowered.com/app/489830",
+      "tier": "steam",
+      "steamAppId": 489830,
+      "umuId": "umu-489830",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "gold",
+          "reports": 718
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "portal-2",
+      "name": "Portal 2",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Valve's puzzle-platformer with the Aperture Science AI.",
+      "color": "#f58220",
+      "homepage": "https://store.steampowered.com/app/620",
+      "tier": "steam",
+      "steamAppId": 620,
+      "umuId": "umu-620",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "platinum",
+          "reports": 346
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "hades",
+      "name": "Hades",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Supergiant's roguelike action game out of the Underworld.",
+      "color": "#c0392b",
+      "homepage": "https://store.steampowered.com/app/1145360",
+      "tier": "steam",
+      "steamAppId": 1145360,
+      "umuId": "umu-1145360",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "platinum",
+          "reports": 629
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "stardew-valley",
+      "name": "Stardew Valley",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Farming-sim life sim on a fallen star's valley.",
+      "color": "#f0c53f",
+      "homepage": "https://store.steampowered.com/app/413150",
+      "tier": "steam",
+      "steamAppId": 413150,
+      "umuId": "umu-413150",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "platinum",
+          "reports": 390
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "terraria",
+      "name": "Terraria",
+      "kind": "game",
+      "category": "Games",
+      "summary": "2D sandbox adventure through digging, fighting and building.",
+      "color": "#43a047",
+      "homepage": "https://store.steampowered.com/app/105600",
+      "tier": "steam",
+      "steamAppId": 105600,
+      "umuId": "umu-105600",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "platinum",
+          "reports": 476
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "counter-strike-2",
+      "name": "Counter-Strike 2",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Valve's tactical FPS; VAC is not kernel-level.",
+      "color": "#d97706",
+      "icon": "counterstrike",
+      "homepage": "https://store.steampowered.com/app/730",
+      "tier": "steam",
+      "steamAppId": 730,
+      "umuId": "umu-730",
+      "requires": {
+        "gpu": true
+      },
+      "community": {
+        "protondb": {
+          "tier": "gold",
+          "reports": 2018
+        }
+      },
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      }
+    },
+    {
+      "id": "valorant",
+      "name": "Valorant",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Riot's tactical shooter; Vanguard anti-cheat needs Windows.",
+      "color": "#ff4655",
+      "icon": "valorant",
+      "homepage": "https://playvalorant.com",
+      "tier": "proton",
+      "requires": {
+        "gpu": true
+      },
+      "antiCheat": "kernel",
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "No Steam app ID; Vanguard kernel anti-cheat blocks Proton and VMs."
+    },
+    {
+      "id": "fortnite",
+      "name": "Fortnite",
+      "kind": "game",
+      "category": "Games",
+      "summary": "Epic's battle royale; EAC anti-cheat needs Windows.",
+      "color": "#9d4dbb",
+      "icon": "fortnite",
+      "homepage": "https://www.fortnite.com",
+      "tier": "proton",
+      "requires": {
+        "gpu": true
+      },
+      "antiCheat": "kernel",
+      "verdicts": {
+        "cpu": "untested",
+        "gpu": "untested",
+        "screen": "untested"
+      },
+      "note": "No Steam app ID; Easy Anti-Cheat blocks Proton and VMs."
+    }
+  ]
+}

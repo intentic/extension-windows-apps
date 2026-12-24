@@ -4,11 +4,18 @@
 # the workspace.
 # Every download is pinned to an exact version and checked against its SHA-256.
 
-# WineHQ stable, not Debian trixie's wine. Trixie ships wine 10.0 and keeps only the newest Debian revision in its
-# archive, so an exact pin breaks at the next point release. WineHQ's trixie repository keeps every stable release
-# (8.0.2 through 11.0 on 2026-12-07), so `=11.0.0.0~trixie-1` installs the same bytes later, and 11.0's Wayland driver
-# is the fallback `winapp --screen` uses until xwayland-satellite is in the image. The key file has no expiry, so its
-# hash is a stable pin (fingerprint D43F 6401 4536 9C51 D786 DDEA 76F1 A20F F987 672F).
+# WineHQ's Wine, not Debian trixie's (10.0, and trixie keeps only the newest Debian revision in its archive, so an
+# exact pin breaks at the next point release). WineHQ's trixie repository keeps every build of every branch, so
+# `=12.0~rc2~trixie-1` installs the same bytes later. The development branch until 12.0 stable ships (due January
+# 2027): 11.0 stable's TLS (schannel) reports a partly received record as missing the whole record, which stalls
+# programs that trust that count (Rust's native-tls, so Discord's updater) one record short of the end of a download.
+# Fixed upstream in 11.6 (35b1e7eb9a7e) and not backported to 11.0. Its Wayland driver is the fallback
+# `winapp --screen` uses until xwayland-satellite is in the image. The key file has no expiry, so its hash is a stable
+# pin (fingerprint D43F 6401 4536 9C51 D786 DDEA 76F1 A20F F987 672F).
+# Then Wine's .NET, Wine Mono, in the version this Wine asks for, unpacked where Wine looks for a shared copy: Wine sets
+# it up in each new prefix from there (a small support package, not 230 MB per prefix), and `winapp` stops leaving it
+# out. The tarball's hash is ours; the .msi of the same release matches the one compiled into 12.0-rc2's appwiz.cpl.
+# The build fails if this Wine asks for another version (appwiz.cpl names it in UTF-16), since Wine accepts no other.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     set -eu; \
@@ -19,10 +26,19 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     printf '%s\n' 'Types: deb' 'URIs: https://dl.winehq.org/wine-builds/debian' 'Suites: trixie' 'Components: main' \
         'Architectures: amd64 i386' 'Signed-By: /etc/apt/keyrings/winehq-archive.key' > /etc/apt/sources.list.d/winehq-trixie.sources; \
     apt-get update; \
-    wine=11.0.0.0~trixie-1; \
+    wine=12.0~rc2~trixie-1; \
     apt-get install -y --no-install-recommends \
-        "winehq-stable=$wine" "wine-stable=$wine" "wine-stable-amd64=$wine" "wine-stable-i386:i386=$wine"; \
-    wine --version
+        "winehq-devel=$wine" "wine-devel=$wine" "wine-devel-amd64=$wine" "wine-devel-i386:i386=$wine" xz-utils; \
+    wine --version; \
+    mono=11.3.0; dir="$(mktemp -d)"; \
+    curl -fsSL "https://dl.winehq.org/wine/wine-mono/$mono/wine-mono-$mono-x86.tar.xz" -o "$dir/wine-mono.tar.xz"; \
+    echo "54a1b0111c3fe4b785eae688af94d27e64995707ad648b6fee8000381b80d298  $dir/wine-mono.tar.xz" | sha256sum -c -; \
+    install -d -m 0755 /usr/share/wine/mono; \
+    tar -xJf "$dir/wine-mono.tar.xz" -C /usr/share/wine/mono; \
+    rm -rf "$dir"; \
+    test -f "/usr/share/wine/mono/wine-mono-$mono/support/winemono-support.msi"; \
+    LC_ALL=C grep -qaP "$(printf 'wine-mono-%s-x86.msi' "$mono" | sed 's/./&\\x00/g')" \
+        "$(dirname "$(readlink -f "$(command -v wine)")")/../lib/wine/x86_64-windows/appwiz.cpl"
 
 # What Wine only recommends, for both halves (fonts, TLS, images, X11 extensions, gamepads, Vulkan, Kerberos, ODBC and
 # printing, which business apps use), Steam's own 32-bit requirements, Mesa for both architectures, winetricks' unpackers
