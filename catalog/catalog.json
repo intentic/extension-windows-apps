@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-10T03:35:36.113Z",
+  "generatedAt": "2026-12-26T11:41:54.460Z",
   "sources": [
     {
       "id": "intentic",
@@ -201,9 +201,9 @@
       "homepage": "https://www.ea.com/ea-app",
       "tier": "wine",
       "install": {
-        "url": "https://origin-a.akamaihd.net/EA-Desktop-Client-Download/installer-releases/EAappInstaller-13.836.0.6349-16817646.exe",
-        "sha256": "a9874bfe31f058559a5a85b3b0dc349d8bc7f21df9b86092938471264cab54fd",
-        "version": "13.836.0.6349",
+        "url": "https://origin-a.akamaihd.net/EA-Desktop-Client-Download/installer-releases/EAappInstaller-13.847.2.6362-17256488.exe",
+        "sha256": "1c308362f0f02c6cc68d338f5cc25e56fbb503729bd3c1294e159b53fe76cdca",
+        "version": "13.847.2.6362",
         "type": "exe",
         "silentArgs": [
           "/passive",
@@ -384,9 +384,9 @@
       "homepage": "https://www.foobar2000.org",
       "tier": "wine",
       "install": {
-        "url": "https://www.foobar2000.org/files/foobar2000-x64_v2.26.3.exe",
-        "sha256": "b8a92891013d3af81ee7b51393e85e963dc099e7e4958f8cf392bfa252425183",
-        "version": "2.26.3",
+        "url": "https://www.foobar2000.org/files/foobar2000-x64_v2.26.5.exe",
+        "sha256": "96a88d75997dc5649e5396d14c314c2462d9df518c00334ba8b39aaaf2bd7d7d",
+        "version": "2.26.5",
         "type": "exe",
         "silentArgs": [
           "/S"
@@ -419,9 +419,9 @@
       "homepage": "https://winscp.net",
       "tier": "wine",
       "install": {
-        "url": "https://sourceforge.net/projects/winscp/files/WinSCP/6.7.1/WinSCP-6.7.1-Setup.exe/download",
-        "sha256": "95ea85587c30ac6dd0c4b8148e16971f7854a6eee9e68298bf007566ebbe7603",
-        "version": "6.7.1",
+        "url": "https://sourceforge.net/projects/winscp/files/WinSCP/6.7.2/WinSCP-6.7.2-Setup.exe/download",
+        "sha256": "28bfceab73c0f1e3707e683c6264ef8fabe77183c2700027f35e0ba8dae25aaf",
+        "version": "6.7.2",
         "type": "exe",
         "silentArgs": [
           "/VERYSILENT",
@@ -594,9 +594,9 @@
       "homepage": "https://www.xnview.com/en/xnview-mp",
       "tier": "wine",
       "install": {
-        "url": "https://download.xnview.com/old_versions/XnView_MP/XnView_MP-1.12.3-win-x64.exe",
-        "sha256": "ec9129b1262ade2df8c5b6e4d71edf223b99576a3a6e74398c76802b36aa9d81",
-        "version": "1.12.3.0",
+        "url": "https://download.xnview.com/old_versions/XnView_MP/XnView_MP-1.12.4-win-x64.exe",
+        "sha256": "c3c95623d1d50239371d84768a1ace3fa621da7d3e50388b55d43dc33dfca8aa",
+        "version": "1.12.4.0",
         "type": "exe",
         "silentArgs": [
           "/VERYSILENT",
@@ -633,9 +633,9 @@
       "homepage": "https://www.autohotkey.com",
       "tier": "wine",
       "install": {
-        "url": "https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.33/AutoHotkey_2.0.33_setup.exe",
-        "sha256": "1c732251b7fa979f243b49223c1fbde510ebce4c2ec54e0f85fb1625368095d8",
-        "version": "2.0.33",
+        "url": "https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.35/AutoHotkey_2.0.35_setup.exe",
+        "sha256": "f2ec36daffff4b3c27985700a9abe9936e1bd09031b2f30d2758bbae7ebdc7da",
+        "version": "2.0.35",
         "type": "exe",
         "silentArgs": [
           "/silent"
@@ -740,9 +740,9 @@
       "homepage": "https://discord.com",
       "tier": "wine",
       "install": {
-        "url": "https://stable.dl2.discordapp.net/distro/app/stable/win/x64/1.0.9274/DiscordSetup.exe",
-        "sha256": "8cd197b8fdc0620dbf7aa15484bdd68f63536bce7ce6e290e301742de47bcb1e",
-        "version": "1.0.9274",
+        "url": "https://stable.dl2.discordapp.net/distro/app/stable/win/x64/1.0.9275/DiscordSetup.exe",
+        "sha256": "03e2179416784ed9b181bec6dbc15ef8e451f2dfa69b2c81ebbb97dae7b892de",
+        "version": "1.0.9275",
         "type": "exe",
         "silentArgs": [],
         "sizeMB": 158,
@@ -917,9 +917,9 @@
       "homepage": "https://www.rarlab.com",
       "tier": "wine",
       "install": {
-        "url": "https://www.rarlab.com/rar/winrar-x64-723.exe",
-        "sha256": "8ff0daf3ed564cc743c0e23ff2e253997ffc74460f9673f0b6dd037b2db4ce7b",
-        "version": "7.23.0",
+        "url": "https://www.rarlab.com/rar/winrar-x64-730.exe",
+        "sha256": "fd96b506f92e06f5875734f7804ac8352058b892e547f6809f5c9946b83730b5",
+        "version": "7.30.0",
         "type": "exe",
         "silentArgs": [
           "-s1"
