@@ -1,0 +1,35 @@
+{
+    "id": "vlc",
+    "name": "VLC media player",
+    "summary": "Free media player that opens almost anything, plus a converter.",
+    "category": "media",
+    "homepage": "https://www.videolan.org/vlc/",
+    "mark": {
+        "slug": "vlcmediaplayer",
+        "color": "#ff7900"
+    },
+    "builds": {
+        "windows": {
+            "winget": "VideoLAN.VLC",
+            "runs": "wine",
+            "installer": {
+                "url": "https://download.videolan.org/pub/videolan/vlc/3.0.24/win64/vlc-3.0.24-win64.exe",
+                "sha256": "d711e1e1fe52052748c39080c7dce63f6b7e4c315efedf1774a3f1957b782ff3",
+                "version": "3.0.24",
+                "type": "exe",
+                "silentArgs": [
+                    "/S"
+                ],
+                "sizeMB": 46
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

@@ -1,0 +1,41 @@
+{
+    "id": "foobar2000",
+    "name": "foobar2000",
+    "summary": "Highly customisable music player for Windows.",
+    "category": "media",
+    "homepage": "https://www.foobar2000.org",
+    "mark": {
+        "slug": "foobar2000",
+        "color": "#333333"
+    },
+    "builds": {
+        "windows": {
+            "winget": "PeterPawlowski.foobar2000",
+            "runs": "wine",
+            "installer": {
+                "url": "https://www.foobar2000.org/files/foobar2000-x64_v2.26.5.exe",
+                "sha256": "96a88d75997dc5649e5396d14c314c2462d9df518c00334ba8b39aaaf2bd7d7d",
+                "version": "2.26.5",
+                "type": "exe",
+                "silentArgs": [
+                    "/S"
+                ],
+                "sizeMB": 8
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                },
+                {
+                    "at": "2026-12-28",
+                    "on": "Wine 12.0-rc2",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

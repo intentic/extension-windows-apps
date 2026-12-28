@@ -1,0 +1,37 @@
+{
+    "id": "epic-games-launcher",
+    "name": "Epic Games Launcher",
+    "summary": "Epic's games store and launcher for Unreal Engine titles.",
+    "category": "games",
+    "kind": "store",
+    "homepage": "https://store.epicgames.com",
+    "mark": {
+        "slug": "epicgames",
+        "color": "#2f2f2f"
+    },
+    "builds": {
+        "windows": {
+            "winget": "EpicGames.EpicGamesLauncher",
+            "runs": "wine",
+            "installer": {
+                "url": "https://epicgames-download1.akamaized.net/Builds/UnrealEngineLauncher/Installers/Windows/EpicInstaller-20.3.3.msi?launcherfilename=EpicInstaller-20.3.3.msi",
+                "sha256": "d55d79710edfeaa107a62f2ea007bec1eeeac8b715a43c2ba3858eec7bc60337",
+                "version": "1.3.210.0",
+                "type": "msi",
+                "silentArgs": [
+                    "/qn"
+                ],
+                "sizeMB": 264
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "issues",
+                    "note": "Opens to its own update prompt; the store itself was not reached in testing."
+                }
+            ]
+        }
+    }
+}

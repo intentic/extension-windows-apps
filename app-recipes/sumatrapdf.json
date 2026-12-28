@@ -1,0 +1,34 @@
+{
+    "id": "sumatrapdf",
+    "name": "SumatraPDF",
+    "summary": "Lightweight open-source PDF, XPS, DjVu and CBZ reader.",
+    "category": "tools",
+    "homepage": "https://www.sumatrapdfreader.org",
+    "mark": {
+        "color": "#e53935"
+    },
+    "builds": {
+        "windows": {
+            "winget": "SumatraPDF.SumatraPDF",
+            "runs": "wine",
+            "installer": {
+                "url": "https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64-install.exe",
+                "sha256": "1eee71cccd2ea6e94d5bcea54ee2f759844da3e1a0ee2f6045035b1d17b94381",
+                "version": "3.6.1",
+                "type": "exe",
+                "silentArgs": [
+                    "-s"
+                ],
+                "sizeMB": 11
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

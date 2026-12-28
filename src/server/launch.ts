@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { errorMessage } from "@intentic/base/errors";
 import type { ExtensionServerApi } from "@intentic/extension-api";
 import { join } from "node:path";
@@ -75,19 +75,53 @@ export interface LaunchSpec {
     readonly logName: string;
 }
 
+export interface Launched {
+    // Waits up to `ms` for the program to end, and answers its last words if it ended with an error (empty when it said
+    // nothing). A program still up, or one that handed over to another and left cleanly, answers undefined.
+    readonly failedWithin: (ms: number) => Promise<string | undefined>;
+}
+
+// The last line a launch logged, without the CLI's own name before it.
+const lastWords = (logPath: string, tool: string): string => {
+    try {
+        const line = readFileSync(logPath, "utf8").trimEnd().split("\n").at(-1)?.trim() ?? "";
+        return (line.startsWith(`${tool}: `) ? line.slice(tool.length + 2) : line).slice(0, 300);
+    } catch {
+        return "";
+    }
+};
+
 // Spawns a launch. On the desktop with the desktop down, the spawned wrapper waits for it (the view's needsDesktop
-// answer is what has the person open the Browsers desktop tab, which starts it). Answers the pid, or undefined.
+// answer is what has the person open the Browsers desktop tab, which starts it).
 export const spawnLaunch = (
     io: BackendIO,
     api: ExtensionServerApi,
     spec: LaunchSpec & { readonly where: Where; readonly desktopRunning: boolean; readonly waitMs?: number },
-): number | undefined => {
+): Launched => {
     const logPath = join(api.stateDir, "jobs", `${spec.logName}.log`);
+    let onExit: (code: number | null) => void = () => {};
+    const exited = new Promise<number | null>((resolve) => {
+        onExit = resolve;
+    });
+    const launched: Launched = {
+        failedWithin: async (ms) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const code = await Promise.race([
+                exited,
+                new Promise<undefined>((resolve) => {
+                    timer = setTimeout(() => resolve(undefined), ms);
+                }),
+            ]);
+            clearTimeout(timer);
+            return code === undefined || code === null || code === 0 ? undefined : lastWords(logPath, spec.tool);
+        },
+    };
     if (spec.where === "desktop" && !spec.desktopRunning) {
-        return spawnDetached(io, api, {
+        spawnDetached(io, api, {
             file: process.execPath,
             args: [ensureWaitScript(api)],
             logPath,
+            onExit,
             env: {
                 WA_LAUNCH: JSON.stringify({
                     doctor: cliPath(api.extensionDir, "winapp"),
@@ -98,12 +132,15 @@ export const spawnLaunch = (
                 }),
             },
         });
+        return launched;
     }
-    return spawnDetached(io, api, {
+    spawnDetached(io, api, {
         file: process.execPath,
         args: [cliPath(api.extensionDir, spec.tool), ...spec.args],
         logPath,
+        onExit,
     });
+    return launched;
 };
 
 // After a desktop launch, watches GET /system/desktop for up to `ms` for a window whose `app` (lowercased) is one of

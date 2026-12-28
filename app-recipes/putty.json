@@ -1,0 +1,34 @@
+{
+    "id": "putty",
+    "name": "PuTTY",
+    "summary": "SSH, Telnet and serial client; the classic Windows terminal tool.",
+    "category": "tools",
+    "homepage": "https://www.chiark.greenend.org.uk/~sgtatham/putty/",
+    "mark": {
+        "color": "#43b02a"
+    },
+    "builds": {
+        "windows": {
+            "winget": "PuTTY.PuTTY",
+            "runs": "wine",
+            "installer": {
+                "url": "https://the.earth.li/~sgtatham/putty/0.85/w64/putty-64bit-0.85-installer.msi",
+                "sha256": "2213ebacf962b709411d654a40087508a694756bc4e41c5a1c24ad86596b2511",
+                "version": "0.85.0.0",
+                "type": "msi",
+                "silentArgs": [
+                    "/qn"
+                ],
+                "sizeMB": 4
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

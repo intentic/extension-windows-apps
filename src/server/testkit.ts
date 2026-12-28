@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { Disposable, ExtensionServerApi, ExtensionServerContext, Problem, ProblemAttempt, ProblemPress, ServerDocument, StoredJson } from "@intentic/extension-api";
+import { type AppRecipe, AppRecipeSchema, type RecipeCheck, type WindowsBuild } from "@intentic/sandbox-contract/schemas/app-recipe";
 import type { AppsSource } from "./apps-source.js";
 import type { BackendIO, ExecFileFn, ExecFileResult, SpawnedProcess, SpawnFn } from "./cli.js";
 
@@ -26,31 +27,48 @@ export const fakeDirs = (): FakeDirs => {
         stateDir: join(root, `state`),
         cacheDir: join(root, `cache`),
     };
-    for (const dir of [dirs.workspaceRoot, dirs.extensionDir, dirs.stateDir, dirs.cacheDir, join(dirs.extensionDir, "bin"), join(dirs.extensionDir, "catalog")]) {
+    for (const dir of [dirs.workspaceRoot, dirs.extensionDir, dirs.stateDir, dirs.cacheDir, join(dirs.extensionDir, "bin"), join(dirs.extensionDir, "app-recipes")]) {
         mkdirSync(dir, { recursive: true });
     }
     return dirs;
 };
 
-export const writeCatalog = (dirs: FakeDirs, entries: readonly unknown[]): void => {
-    writeFileSync(
-        join(dirs.extensionDir, "catalog", "catalog.json"),
-        JSON.stringify({ version: 1, generatedAt: new Date().toISOString(), sources: [], entries }),
-    );
+export const writeRecipes = (dirs: FakeDirs, recipes: readonly AppRecipe[]): void => {
+    for (const recipe of recipes) {
+        writeFileSync(join(dirs.extensionDir, "app-recipes", `${recipe.id}.json`), JSON.stringify(recipe));
+    }
 };
 
-export const catalogEntry = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
-    id: `notepadpp`,
-    name: `Notepad++`,
-    kind: `app`,
-    category: `Utilities`,
-    summary: `Text and code editor`,
-    color: `#7cb342`,
-    tier: `wine`,
-    install: { url: `https://example.com/npp.exe`, sha256: `0`.repeat(64), version: `8.8`, type: `exe`, silentArgs: [`/S`], sizeMB: 7 },
-    verdicts: { cpu: `works`, gpu: `works`, screen: `works` },
-    ...over,
+export const run = (host: RecipeCheck["host"], verdict: RecipeCheck["verdict"], note?: string): RecipeCheck => ({
+    at: `2026-12-10`,
+    on: `Wine 11.0`,
+    host,
+    verdict,
+    ...(note === undefined ? {} : { note }),
 });
+
+// Notepad++, which works on every host it was tried on. `windows` is laid over its Windows build.
+export const appRecipe = ({ windows, ...over }: Partial<AppRecipe> & { readonly windows?: WindowsBuild } = {}): AppRecipe =>
+    AppRecipeSchema.parse({
+        id: `notepadpp`,
+        name: `Notepad++`,
+        summary: `Text and code editor`,
+        category: `tools`,
+        mark: { color: `#7cb342` },
+        builds: {
+            windows: {
+                runs: `wine`,
+                installer: { url: `https://example.com/npp.exe`, sha256: `0`.repeat(64), version: `8.8`, type: `exe`, silentArgs: [`/S`], sizeMB: 7 },
+                checked: [run(`cpu`, `works`), run(`gpu`, `works`), run(`screen`, `works`)],
+                ...windows,
+            },
+        },
+        ...over,
+    });
+
+// Steam as its recipe has it: Valve's Linux client in a sandbox, winget's package on a Windows computer.
+export const steamRecipe = (): AppRecipe =>
+    appRecipe({ id: `steam`, name: `Steam`, category: `games`, kind: `store`, mark: { slug: `steam`, color: `#1b2838` }, builds: { linux: {}, windows: { winget: `Valve.Steam` } } });
 
 // The apps' local dir the CLIs share (results.jsonl, uploads): the doctor's stateDir wins when it answers one.
 export const appsDir = (dirs: FakeDirs): string => join(dirs.workspaceRoot, `.intentic`, `local`, `windows-apps`);
@@ -118,7 +136,8 @@ export interface ExecCall {
 
 export const makeIo = (
     scripted: ScriptedExec = {},
-    options: { pid?: number; fetch?: BackendIO["fetch"] } = {},
+    // `exit`: what every spawned process logs and ends with; without it they keep running.
+    options: { pid?: number; fetch?: BackendIO["fetch"]; exit?: { says: string; code: number }; playing?: BackendIO["runningGames"] | undefined } = {},
 ): { io: BackendIO; execCalls: ExecCall[]; spawnCalls: { file: string; args: string[]; env: NodeJS.ProcessEnv | undefined }[] } => {
     const execCalls: ExecCall[] = [];
     const spawnCalls: { file: string; args: string[]; env: NodeJS.ProcessEnv | undefined }[] = [];
@@ -132,14 +151,18 @@ export const makeIo = (
         const child: SpawnedProcess = {
             pid: options.pid ?? 1,
             unref() {},
-            on() {
+            on(event, listener) {
+                if (event === `exit` && options.exit !== undefined) {
+                    writeSync(spawnOptions.stdio[1], options.exit.says);
+                    (listener as (code: number) => void)(options.exit.code);
+                }
                 return this;
             },
         };
         return child;
     };
     return {
-        io: { execFile, spawn, fetch: options.fetch ?? (async () => new Response(`{}`, { status: 404 })) },
+        io: { execFile, spawn, fetch: options.fetch ?? (async () => new Response(`{}`, { status: 404 })), runningGames: options.playing ?? (async () => []) },
         execCalls,
         spawnCalls,
     };

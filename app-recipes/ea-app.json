@@ -1,0 +1,48 @@
+{
+    "id": "ea-app",
+    "name": "EA app",
+    "summary": "Electronic Arts' launcher for EA Play and Origin-era titles.",
+    "category": "games",
+    "kind": "store",
+    "homepage": "https://www.ea.com/ea-app",
+    "mark": {
+        "slug": "ea",
+        "color": "#e1251b"
+    },
+    "builds": {
+        "windows": {
+            "winget": "ElectronicArts.EADesktop",
+            "runs": "wine",
+            "installer": {
+                "url": "https://origin-a.akamaihd.net/EA-Desktop-Client-Download/installer-releases/EAappInstaller-13.847.2.6362-17256488.exe",
+                "sha256": "1c308362f0f02c6cc68d338f5cc25e56fbb503729bd3c1294e159b53fe76cdca",
+                "version": "13.847.2.6362",
+                "type": "exe",
+                "silentArgs": [
+                    "/passive",
+                    "/norestart"
+                ],
+                "sizeMB": 2,
+                "tricks": [
+                    "corefonts"
+                ]
+            },
+            "note": "Without corefonts the sign-in page has no text. Tried up to that page: nobody signed in or installed a game.",
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "broken",
+                    "note": "Its installer had not finished after 20 minutes."
+                },
+                {
+                    "at": "2026-12-28",
+                    "on": "Wine 12.0-rc2",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

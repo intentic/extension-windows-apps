@@ -1,0 +1,43 @@
+{
+    "id": "xnview-mp",
+    "name": "XnView MP",
+    "summary": "Browser and converter for 500+ image formats.",
+    "category": "media",
+    "homepage": "https://www.xnview.com/en/xnview-mp",
+    "mark": {
+        "color": "#43a047"
+    },
+    "builds": {
+        "windows": {
+            "winget": "XnSoft.XnViewMP",
+            "runs": "wine",
+            "installer": {
+                "url": "https://download.xnview.com/old_versions/XnView_MP/XnView_MP-1.12.4-win-x64.exe",
+                "sha256": "c3c95623d1d50239371d84768a1ace3fa621da7d3e50388b55d43dc33dfca8aa",
+                "version": "1.12.4.0",
+                "type": "exe",
+                "silentArgs": [
+                    "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES",
+                    "/NORESTART",
+                    "/SP-"
+                ],
+                "sizeMB": 73
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                },
+                {
+                    "at": "2026-12-28",
+                    "on": "Wine 12.0-rc2",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

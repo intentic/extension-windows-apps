@@ -1,20 +1,23 @@
-import type { AppsCallContext, ExtensionCaller, ExtensionServerApi, ProblemDesk } from "@intentic/extension-api";
+import type { ExtensionServerApi, ProblemDesk, ProblemPress } from "@intentic/extension-api";
 import { fnvDigest } from "@intentic/sandbox-contract/ids/conversation-ids";
-import { GamesDoctorSchema, WinappDoctorSchema, WinvmDoctorSchema, type CatalogEntry, type Job, type LastResult } from "../contract.js";
+import type { AppRecipe } from "@intentic/sandbox-contract/schemas/app-recipe";
+import { GamesDoctorSchema, WinappDoctorSchema, WinvmDoctorSchema, type Job, type LastResult } from "../contract.js";
 import { type BackendIO, cliJson } from "./cli.js";
 
 // Fix, on a failed install or an app whose last open failed: an agent on it through the sandbox's own desk
 // (`api.problems`), on the owner's `windows-apps-fix` job, handed what went wrong (the job's phase and error, its log's
-// tail, the last recorded result, the catalog entry and the three doctors) and told to make it work with the same CLIs a
+// tail, the last recorded result, its app recipe and the three doctors) and told to make it work with the same CLIs a
 // person's presses run. One app has one agent: a press while it works opens it, one after it ended carries on.
 
 export const FIX_ROLE = "windows-apps-fix";
 
 export type FixDesk = Pick<ProblemDesk, "start">;
 
-// Who pressed: a sandbox from extension API 2.95.0 on says it, which the published SDK's types (2.94.0) do not carry yet;
-// the agent is the extension's own on an older one.
-export type PressedFix = AppsCallContext & { readonly caller?: ExtensionCaller | undefined };
+// What the button asked of the run: another model than the job's, or a time to send it, beside the key or the job. An
+// older sandbox sends none of them, nor who pressed (`caller`, from extension API 2.95.0 on): the run is then on the
+// job's model, and the extension's own.
+export type AskedFix = Pick<ProblemPress, "pick" | "sendAt" | "sendAtReopen">;
+export const askedOf = ({ pick, sendAt, sendAtReopen }: AskedFix): AskedFix => ({ pick, sendAt, sendAtReopen });
 
 export interface FixSubject {
     // What the agent is to make work, in a few words: `the Windows app "Notepad++" (prefix "notepad-plus-plus")`.
@@ -24,7 +27,7 @@ export interface FixSubject {
     readonly title: string;
     // What the agent should do first, in a sentence.
     readonly how: string;
-    readonly entry?: CatalogEntry | undefined;
+    readonly recipe?: AppRecipe | undefined;
     readonly job?: Job | undefined;
     readonly logTail?: string | undefined;
     readonly last?: LastResult | undefined;
@@ -42,7 +45,7 @@ interface Doctors {
 
 // How it stands: what an agent is told at first, and again on a press after it ended.
 const standing = (subject: FixSubject, doctors: Doctors): string[] => [
-    ...(subject.entry === undefined ? [] : [`Catalog entry:\n${JSON.stringify(subject.entry)}`]),
+    ...(subject.recipe === undefined ? [] : [`Its app recipe:\n${JSON.stringify(subject.recipe)}`]),
     ...(subject.job === undefined
         ? []
         : [
@@ -66,7 +69,7 @@ export interface FixDeps {
 
 // Reads the doctors fresh: the agent should see what is true now, not the state read's cache. A refusal (no model to run
 // on, someone who may not start agents) is thrown in the sandbox's words, which the Apps view shows.
-export const startFix = async ({ api, io, desk }: FixDeps, subject: FixSubject, caller: ExtensionCaller | undefined): Promise<{ readonly conversation: string }> => {
+export const startFix = async ({ api, io, desk }: FixDeps, subject: FixSubject, press: ProblemPress): Promise<{ readonly conversation: string }> => {
     const [winapp, games, winvm] = await Promise.all([
         cliJson(io, api, "winapp", ["doctor", "--json"], WinappDoctorSchema, 30_000),
         cliJson(io, api, "games", ["doctor", "--json"], GamesDoctorSchema, 30_000),
@@ -80,7 +83,7 @@ export const startFix = async ({ api, io, desk }: FixDeps, subject: FixSubject, 
             brief: [`${subject.what} is not working in this sandbox. Make it work.`, subject.how, ...now].join("\n\n"),
             nudge: [`${subject.what} is still not working, and Fix was pressed again. This is how it stands now:`, ...now].join("\n\n"),
         },
-        { as: caller },
+        press,
     );
     if (attempt.kind === "refused") {
         throw new Error(attempt.reason);

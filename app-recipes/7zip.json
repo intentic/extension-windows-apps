@@ -1,0 +1,35 @@
+{
+    "id": "7zip",
+    "name": "7-Zip",
+    "summary": "Free archiver for 7z, zip, tar and many other formats.",
+    "category": "tools",
+    "homepage": "https://www.7-zip.org",
+    "mark": {
+        "slug": "7zip",
+        "color": "#d32f2f"
+    },
+    "builds": {
+        "windows": {
+            "winget": "7zip.7zip",
+            "runs": "wine",
+            "installer": {
+                "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe",
+                "sha256": "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec",
+                "version": "26.06",
+                "type": "exe",
+                "silentArgs": [
+                    "/S"
+                ],
+                "sizeMB": 2
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

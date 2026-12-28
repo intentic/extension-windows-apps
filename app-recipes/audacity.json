@@ -1,0 +1,35 @@
+{
+    "id": "audacity",
+    "name": "Audacity",
+    "summary": "Free audio editor and recorder.",
+    "category": "media",
+    "homepage": "https://www.audacityteam.org",
+    "mark": {
+        "slug": "audacity",
+        "color": "#2d8cf0"
+    },
+    "builds": {
+        "windows": {
+            "winget": "Audacity.Audacity",
+            "runs": "wine",
+            "installer": {
+                "url": "https://github.com/audacity/audacity/releases/download/Audacity-4.0.2/audacity-win-4.0.2-x86_64.msi",
+                "sha256": "ff6cad670befee96fee563056965fa5e17bfa8c7ea3aba10c461c18799409e22",
+                "version": "4.0.2.263060742",
+                "type": "msi",
+                "silentArgs": [
+                    "/qn"
+                ],
+                "sizeMB": 50
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

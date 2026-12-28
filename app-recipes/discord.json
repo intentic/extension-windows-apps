@@ -1,0 +1,40 @@
+{
+    "id": "discord",
+    "name": "Discord",
+    "summary": "Voice, video and text chat for friends and communities.",
+    "category": "chat",
+    "homepage": "https://discord.com",
+    "mark": {
+        "slug": "discord",
+        "color": "#5865f2"
+    },
+    "builds": {
+        "windows": {
+            "winget": "Discord.Discord",
+            "runs": "wine",
+            "installer": {
+                "url": "https://stable.dl2.discordapp.net/distro/app/stable/win/x64/1.0.9275/DiscordSetup.exe",
+                "sha256": "03e2179416784ed9b181bec6dbc15ef8e451f2dfa69b2c81ebbb97dae7b892de",
+                "version": "1.0.9275",
+                "type": "exe",
+                "silentArgs": [],
+                "sizeMB": 157
+            },
+            "note": "Squirrel installer: unattended with no switch; --silent skips the first start Discord needs.",
+            "checked": [
+                {
+                    "at": "2026-12-16",
+                    "on": "Wine 12.0-rc2",
+                    "host": "cpu",
+                    "verdict": "works"
+                },
+                {
+                    "at": "2026-12-28",
+                    "on": "Wine 12.0-rc2",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

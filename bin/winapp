@@ -19,6 +19,7 @@ import {
     linkSync,
     lstatSync,
     mkdirSync,
+    mkdtempSync,
     readdirSync,
     readFileSync,
     realpathSync,
@@ -27,10 +28,10 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { catalogPath, installRecipe, loadCatalog } from "../lib/catalog.mjs";
+import { installerOf, readRecipe, recipesFolder } from "../lib/recipes.mjs";
 import { readLnk, splitCommandLine, windowsDirname } from "../lib/lnk.mjs";
 import {
     DESKTOP_MISSING,
@@ -77,7 +78,7 @@ Usage:
   winapp install <name> <setup.exe|setup.msi> [options] [-- installer args]
   winapp install <name> <app.exe|folder> --portable [--exe <file>]
   winapp install <name> <app.zip> [--exe <file>]   a portable app's archive, unpacked and copied in
-  winapp get <catalog-id> [--name <name>] [--catalog <catalog.json>] [options]
+  winapp get <catalog-id> [--name <name>] [--catalog <folder>] [options]
   winapp run <name> [<entry>|<program>] [args...] [--screen|--desktop] [--run-id <id>] [-- args]
   winapp stop <name>                 end every program of the app (wineserver -k in its prefix)
   winapp list [--json] [--sizes]
@@ -103,9 +104,9 @@ Install options:
   --run-id <id>     the id the results log records this install under (default: a new one)
   --dry-run         print the commands instead of running them
 
-get installs an entry of the curated catalog (catalog/catalog.json, or --catalog, or $WINDOWS_APPS_CATALOG) into a
+get installs an app of the curated catalog (the recipes in app-recipes/, or --catalog, or $WINDOWS_APPS_CATALOG) into a
 prefix named after it (--name for another): it downloads the pinned file into .intentic/local/windows-apps/downloads,
-checks its SHA-256, then installs it with the entry's own winetricks verbs and silent arguments. Only Wine entries
+checks its SHA-256, then installs it with the recipe's own winetricks verbs and silent arguments. Only apps for Wine
 without kernel anti-cheat; games go through \`games\`, a VM through \`winvm\`.
 
 <program> for run: a launcher entry's id or name, a Windows path (C:\\...), a file path (.exe, .lnk, .msi, .bat),
@@ -127,6 +128,8 @@ const SHARE = join(STATE, "share");
 const APPLICATIONS = join(SHARE, "applications");
 const ICONS = join(SHARE, "icons", "hicolor");
 const DXVK_VERBS = ["dxvk2071", "vkd3d"];
+/** The DLL override that turns Gecko, Wine's stand-in for Internet Explorer's engine, off. */
+const NO_GECKO = "mshtml=";
 // Apps that draw with Direct3D through DXVK on the GPU fall back to WineD3D for a run on the CPU-drawn desktop.
 const WINED3D_OVERRIDES = "d3d8,d3d9,d3d10core,d3d11,dxgi,d3d12,d3d12core=b";
 
@@ -204,6 +207,9 @@ const whereTo = (flag, preferScreen) => {
     return preferScreen && here.available ? "screen" : "desktop";
 };
 
+/** WINEDLLOVERRIDES with `mine` after whatever this command was given. @param {string} mine */
+const overriding = (mine) => (process.env.WINEDLLOVERRIDES ? `${process.env.WINEDLLOVERRIDES};${mine}` : mine);
+
 /**
  * The command that runs `wine <wineArgs>` for one app where it should show, then waits for every process in the prefix
  * to end: an installer or a launcher returns while its children still have windows, and the X11 bridge on the screen
@@ -226,8 +232,7 @@ const launchSpec = (where, name, wineArgs, options) => {
         }
         Object.assign(env, desktopEnv(display ?? ":99"));
         if (options.dxvk === true) {
-            const given = process.env.WINEDLLOVERRIDES;
-            env.WINEDLLOVERRIDES = given === undefined || given === "" ? WINED3D_OVERRIDES : `${given};${WINED3D_OVERRIDES}`;
+            env.WINEDLLOVERRIDES = overriding(WINED3D_OVERRIDES);
         }
         return { command: "sh", args: inner.slice(1), env };
     }
@@ -575,7 +580,7 @@ const writeMenu = (name, found) => {
  * @typedef {{
  *   name: string, from: string, label: string, folder: boolean, portable: boolean, exe?: string, tricks: string[],
  *   noGpu: boolean, flag: Record<string, boolean>, installerArgs: string[], dryRun: boolean, catalogId?: string,
- *   status: ReturnType<typeof statusFile>, runId: string, interactive?: boolean
+ *   status: ReturnType<typeof statusFile>, runId: string, interactive?: boolean, cwd?: string
  * }} InstallJob
  */
 
@@ -653,7 +658,7 @@ const installInto = async (job) => {
         const { code } = await runAsync("sh", ["-c", `${boot}wine reg add "$1" /f >/dev/null && wineserver -w`, "winapp", TRAY_NOTIFY_KEY], {
             env: {
                 ...wineEnv(name),
-                ...(fresh ? { WINEDLLOVERRIDES: mono.dir === undefined ? "mscoree,mshtml=" : "mshtml=" } : {}),
+                ...(fresh ? { WINEDLLOVERRIDES: mono.dir === undefined ? "mscoree,mshtml=" : NO_GECKO } : {}),
                 ...(display === undefined ? {} : desktopEnv(display)),
             },
             dryRun,
@@ -710,11 +715,14 @@ const installInto = async (job) => {
         process.stdout.write(`${dryRun ? "would copy" : "copied"} ${job.label} into ${target}\n`);
     } else {
         // An installer given no arguments shows its wizard: a person (or the agent, by screenshot) clicks through it,
-        // unless the job says otherwise (a catalog entry whose silentArgs are an empty list runs unattended as it is).
+        // unless the job says otherwise (a recipe whose silentArgs are an empty list runs unattended as it is).
         const interactive = job.interactive ?? job.installerArgs.length === 0;
         status.phase("installer", { interactive, windowClass: kind === ".msi" ? "msiexec.exe" : basename(from).toLowerCase() });
-        const spec = launchSpec(where, name, kind === ".msi" ? ["msiexec", "/i", from, ...job.installerArgs] : [from, ...job.installerArgs], { dryRun });
-        code = (await runAsync(spec.command, spec.args, { env: spec.env, dryRun })).code;
+        // Gecko stays out here too: an installer that draws its window with it (EA app's) would otherwise wait for
+        // somebody to answer Wine's offer to download it. With a person there, the offer is theirs to answer.
+        const env = interactive ? {} : { WINEDLLOVERRIDES: overriding(NO_GECKO) };
+        const spec = launchSpec(where, name, kind === ".msi" ? ["msiexec", "/i", from, ...job.installerArgs] : [from, ...job.installerArgs], { dryRun, env });
+        code = (await runAsync(spec.command, spec.args, { env: spec.env, dryRun, cwd: job.cwd })).code;
         if (code !== 0) {
             note(`the installer exited with status ${code} (some do on success, when they start the app at the end); looking for what it installed anyway`);
         }
@@ -865,28 +873,30 @@ const get = async (argv) => {
     const name = option.name ?? id ?? "?";
     const status = statusFile(flag["dry-run"] === true ? undefined : option.status, name);
     if (id === undefined || positional.length > 1) {
-        return die(TOOL, "usage: winapp get <catalog-id> [--name <name>] [--catalog <catalog.json>] [--status <file>] [--dry-run]", USAGE);
+        return die(TOOL, "usage: winapp get <catalog-id> [--name <name>] [--catalog <folder>] [--status <file>] [--dry-run]", USAGE);
     }
     if (args.rest.length > 0) {
-        return die(TOOL, "winapp get takes the installer's arguments from the catalog entry (install.silentArgs); for your own, use winapp install", USAGE);
+        return die(TOOL, "winapp get takes the installer's arguments from the recipe (installer.silentArgs); for your own, use winapp install", USAGE);
     }
     const dryRun = flag["dry-run"] === true;
-    const path = catalogPath(option.catalog);
-    /** @type {import("../lib/catalog.mjs").InstallRecipe} */
-    let recipe;
+    const folder = recipesFolder(option.catalog);
+    /** @type {import("../lib/recipes.mjs").Installer} */
+    let installer;
     try {
-        const entry = loadCatalog(path).find((one) => one.id === id);
-        if (entry === undefined) {
-            return die(TOOL, `the catalog has no entry "${id}" (${path})`, USAGE);
+        const recipe = readRecipe(folder, id);
+        if (recipe === undefined) {
+            return die(TOOL, `the catalog has no app "${id}" (${folder})`, USAGE);
         }
-        if (entry.antiCheat !== undefined) {
+        const { runs, antiCheat } = recipe.windows;
+        if (antiCheat !== undefined) {
             return die(TOOL, `"${id}" uses kernel-level anti-cheat, which runs neither in Wine nor in Proton nor in a VM: it cannot be installed here`, UNAVAILABLE);
         }
-        if (entry.tier !== "wine") {
-            const how = { proton: "games run", steam: "Steam (games steam)", vm: "winvm" }[String(entry.tier)] ?? "another tool";
-            return die(TOOL, `"${id}" is a ${entry.tier ?? "tierless"} entry, not a Wine one: winapp installs only Wine entries (use ${how})`, USAGE);
+        if (runs !== "wine") {
+            // Steam's own recipe says nothing here: in a sandbox it is Valve's Linux client.
+            const how = { proton: "games run", steam: "Steam (games steam)", vm: "winvm" }[String(runs)] ?? (id === "steam" ? "games steam" : "another tool");
+            return die(TOOL, `"${id}" does not run in Wine, and winapp installs only what does (use ${how})`, USAGE);
         }
-        recipe = installRecipe(entry);
+        installer = installerOf(recipe);
     } catch (error) {
         return die(TOOL, /** @type {Error} */ (error).message, 1);
     }
@@ -897,14 +907,14 @@ const get = async (argv) => {
     onStopSignal((signal) => status.fail(signalStatus(signal), `the install of "${name}" was stopped before it finished`));
 
     // The download: kept by its hash, so a second install of the same pin reuses it after checking it again.
-    const file = join(DOWNLOADS, `${recipe.sha256}${recipe.ext}`);
+    const file = join(DOWNLOADS, `${installer.sha256}${installer.ext}`);
     if (dryRun) {
-        process.stdout.write(`would download ${recipe.url} (sha256 ${recipe.sha256}) to ${file}${existsSync(file) ? " (already there: checked, not fetched)" : ""}\n`);
+        process.stdout.write(`would download ${installer.url} (sha256 ${installer.sha256}) to ${file}${existsSync(file) ? " (already there: checked, not fetched)" : ""}\n`);
     } else {
         let have = false;
         if (existsSync(file)) {
             status.phase("verify");
-            have = (await sha256File(file)) === recipe.sha256;
+            have = (await sha256File(file)) === installer.sha256;
             if (!have) {
                 note(`${file} does not match its pinned SHA-256 any more: downloading it again`);
                 rmSync(file, { force: true });
@@ -912,17 +922,17 @@ const get = async (argv) => {
         }
         if (!have) {
             status.phase("download");
-            process.stderr.write(`${TOOL}: downloading ${recipe.url}\n`);
+            process.stderr.write(`${TOOL}: downloading ${installer.url}\n`);
             let got;
             try {
-                got = await download(recipe.url, file, (received, total) => status.progress(received, total));
+                got = await download(installer.url, file, (received, total) => status.progress(received, total));
             } catch (error) {
                 return die(TOOL, /** @type {Error} */ (error).message, 1);
             }
             status.phase("verify");
-            if (got.sha256 !== recipe.sha256) {
+            if (got.sha256 !== installer.sha256) {
                 rmSync(file, { force: true });
-                return die(TOOL, `the download of ${recipe.url} has SHA-256 ${got.sha256}, but the catalog pins ${recipe.sha256}: it was deleted and nothing was installed`, 1);
+                return die(TOOL, `the download of ${installer.url} has SHA-256 ${got.sha256}, but the catalog pins ${installer.sha256}: it was deleted and nothing was installed`, 1);
             }
         }
     }
@@ -953,9 +963,9 @@ const get = async (argv) => {
         catalogId: id,
         status,
         runId: option["run-id"] ?? newRunId(),
-        tricks: recipe.tricks,
+        tricks: installer.tricks,
     };
-    if (recipe.type === "zip") {
+    if (installer.type === "zip") {
         const into = join(scratch, "unpacked");
         if (dryRun) {
             process.stdout.write(`would unpack ${file} into ${into}\n`);
@@ -964,28 +974,30 @@ const get = async (argv) => {
             unzip(file, into);
         }
         // A zip that wraps an installer (HxD, itch): `exe` names the installer inside and `silentArgs` its switches, so
-        // it runs like any other installer and the shortcuts it writes become the entries.
-        if (recipe.exe !== undefined && recipe.silentArgs !== undefined) {
-            const inner = recipe.exe.split(/[\\/]/).pop() ?? recipe.exe;
-            return installInto({ ...common, from: join(into, recipe.exe), label: inner, folder: false, portable: false, installerArgs: recipe.silentArgs, interactive: false });
+        // it runs like any other installer and the shortcuts it writes become the entries. It runs in its own folder, as
+        // from Windows' file manager, so a switch can name a file beside it (AutoHotkey's UX\install.ahk).
+        if (installer.exe !== undefined && installer.silentArgs !== undefined) {
+            const inner = installer.exe.split(/[\\/]/).pop() ?? installer.exe;
+            const from = join(into, installer.exe);
+            return installInto({ ...common, from, label: inner, folder: false, portable: false, installerArgs: installer.silentArgs, interactive: false, cwd: dirname(from) });
         }
-        return installInto({ ...common, from: into, label: `the archive of "${id}"`, folder: true, portable: true, ...(recipe.exe === undefined ? {} : { exe: recipe.exe }), installerArgs: [] });
+        return installInto({ ...common, from: into, label: `the archive of "${id}"`, folder: true, portable: true, ...(installer.exe === undefined ? {} : { exe: installer.exe }), installerArgs: [] });
     }
-    if (recipe.type === "portable-exe") {
-        const as = recipe.exe === undefined ? downloadName(recipe.url, id, ".exe") : (recipe.exe.split(/[\\/]/).pop() ?? `${id}.exe`);
+    if (installer.type === "portable-exe") {
+        const as = installer.exe === undefined ? downloadName(installer.url, id, ".exe") : (installer.exe.split(/[\\/]/).pop() ?? `${id}.exe`);
         return installInto({ ...common, from: staged(as), label: as, folder: false, portable: true, installerArgs: [] });
     }
-    const as = downloadName(recipe.url, `${id}-setup`, recipe.ext);
+    const as = downloadName(installer.url, `${id}-setup`, installer.ext);
     return installInto({
         ...common,
         from: staged(as),
         label: as,
         folder: false,
         portable: false,
-        ...(recipe.exe === undefined ? {} : { exe: recipe.exe }),
-        installerArgs: recipe.silentArgs ?? [],
+        ...(installer.exe === undefined ? {} : { exe: installer.exe }),
+        installerArgs: installer.silentArgs ?? [],
         // No silentArgs: a person clicks through it. An empty list: it needs no clicks and takes no switch (Squirrel's).
-        interactive: recipe.silentArgs === undefined,
+        interactive: installer.silentArgs === undefined,
     });
 };
 
@@ -1274,6 +1286,19 @@ const remove = (argv) => {
     return 0;
 };
 
+/**
+ * winetricks makes itself a folder in TMPDIR before it reads its arguments and leaves it there when asked only for its
+ * version. The Apps page asks every minute and a half, so it gets a folder that goes with the answer.
+ */
+const winetricksVersion = () => {
+    const scratch = mkdtempSync(join(tmpdir(), "winapp-doctor-"));
+    try {
+        return capture("winetricks", ["--version"], { env: { ...process.env, TMPDIR: scratch } }).stdout.trim().split(" ")[0] || "present";
+    } finally {
+        rmSync(scratch, { recursive: true, force: true });
+    }
+};
+
 /** @param {string[]} argv */
 const doctor = (argv) => {
     const args = parseArgs(argv, { flags: ["json"] });
@@ -1282,7 +1307,7 @@ const doctor = (argv) => {
     }
     const wine = which("wine");
     const version = wine === undefined ? undefined : capture("wine", ["--version"]).stdout.trim();
-    const winetricks = which("winetricks") === undefined ? undefined : capture("winetricks", ["--version"]).stdout.trim().split(" ")[0] || "present";
+    const winetricks = which("winetricks") === undefined ? undefined : winetricksVersion();
     const here = screen();
     const gpu = screenGpu();
     const display = desktopDisplay();

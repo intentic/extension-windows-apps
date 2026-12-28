@@ -1,0 +1,33 @@
+{
+    "id": "paintdotnet",
+    "name": "Paint.NET",
+    "summary": "Free image and photo editor for Windows.",
+    "category": "design",
+    "homepage": "https://www.getpaint.net",
+    "mark": {
+        "color": "#e67e22"
+    },
+    "builds": {
+        "windows": {
+            "winget": "dotPDN.PaintDotNet",
+            "runs": "wine",
+            "installer": {
+                "url": "https://github.com/paintdotnet/release/releases/download/v5.2.1/paint.net.5.2.1.portable.x64.zip",
+                "sha256": "1796ca08747513530982f6f6a8bca05327f399268253557604abbe56f80abb40",
+                "version": "5.2.1",
+                "type": "zip",
+                "exe": "paintdotnet.exe",
+                "sizeMB": 143
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "broken",
+                    "note": "Crashes at start with an unhandled .NET exception."
+                }
+            ]
+        }
+    }
+}

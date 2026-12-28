@@ -83,6 +83,59 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     rm -rf "$dir"; \
     winetricks --version; command -v umu-run
 
+# What games start with here (lib/player.sh). Everything in a sandbox runs as root, which neither Steam nor umu-launcher
+# starts as, so games get an ordinary user of their own, and xhost to let it onto the display. The locale is the one
+# Valve's container otherwise makes again at every start.
+# Then bubblewrap, which that container (pressure-vessel, under every Proton game and Steam itself) is built with, and
+# takes from $BWRAP. Docker's seccomp filter refuses pivot_root, and every bubblewrap ends at it. This one, 0.12.0 with
+# two lines changed, then puts the new root in place with the mounts Docker does allow: the old root bound under it, the
+# new one moved over /, and chroot. The kernel counts a root moved there as the namespace's own, so what runs inside may
+# still make user namespaces (Steam's browser does). Nothing is asked of the sandbox that it did not already have.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    set -eu; \
+    getent passwd player >/dev/null || useradd --uid 1600 --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin player; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends x11-xserver-utils dbus-daemon locales libcap2; \
+    localedef -i en_US -f UTF-8 en_US.UTF-8; \
+    build=""; \
+    for p in gcc libc6-dev libcap-dev; do \
+        dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q '^install ok installed$' || build="$build $p"; \
+    done; \
+    [ -z "$build" ] || apt-get install -y --no-install-recommends $build; \
+    dir="$(mktemp -d)"; \
+    curl -fsSL https://github.com/containers/bubblewrap/releases/download/v0.12.0/bubblewrap-0.12.0.tar.xz -o "$dir/bubblewrap.tar.xz"; \
+    echo "9760d007363e3abba7c747489910f9f82d9fca53ba3bd3282e396fa3c97a3314  $dir/bubblewrap.tar.xz" | sha256sum -c -; \
+    tar -xJf "$dir/bubblewrap.tar.xz" -C "$dir" --strip-components=1; \
+    cd "$dir"; \
+    printf '%s\n' '#define PACKAGE_STRING "bubblewrap 0.12.0 (windows-apps)"' > config.h; \
+    printf '%s\n' \
+        '#include <errno.h>' '#include <stdio.h>' '#include <string.h>' '#include <sys/mount.h>' '#include <sys/syscall.h>' '#include <unistd.h>' \
+        'static int root_moved; /* no old root is stacked over the new one then, so there is none to unmount */' \
+        'static int move_root (const char *new_root, const char *put_old) {' \
+        '  char copy[4096];' \
+        '  if (syscall (SYS_pivot_root, new_root, put_old) == 0) return 0;' \
+        '  if (errno != EPERM) return -1;' \
+        '  root_moved = 1;' \
+        '  if (strcmp (new_root, put_old) != 0) {' \
+        '    snprintf (copy, sizeof copy, "%s%s", put_old, new_root);' \
+        '    if (mount ("/", put_old, NULL, MS_BIND | MS_REC, NULL) != 0 || umount2 (copy, MNT_DETACH) != 0) return -1;' \
+        '  }' \
+        '  return mount (".", "/", NULL, MS_MOVE, NULL) != 0 ? -1 : chroot (".");' \
+        '}' > move-root.h; \
+    sed -i -e 's/^  if (pivot_root (base_path, "oldroot"))$/  if (move_root (base_path, "oldroot"))/' \
+        -e 's/^    if (pivot_root ("\.", "\.") != 0)$/    if (move_root (".", ".") != 0)/' \
+        -e 's/^    if (umount2 ("\.", MNT_DETACH) < 0)$/    if (!root_moved \&\& umount2 (".", MNT_DETACH) < 0)/' \
+        -e 's/^#include "config.h"$/&\n#include "move-root.h"/' bubblewrap.c; \
+    [ "$(grep -c 'move_root (\|!root_moved\|"move-root.h"' bubblewrap.c)" = 4 ]; \
+    install -d -m 0755 /usr/local/libexec/windows-apps /usr/local/share/doc/windows-apps-bwrap; \
+    gcc -O2 -D_GNU_SOURCE -I. -o /usr/local/libexec/windows-apps/bwrap bubblewrap.c bind-mount.c chroot_realpath.c network.c safe_openat.c utils.c -lcap; \
+    install -m 0644 COPYING /usr/local/share/doc/windows-apps-bwrap/COPYING; \
+    cd /; \
+    rm -rf "$dir"; \
+    [ -z "$build" ] || apt-get purge -y --auto-remove $build; \
+    /usr/local/libexec/windows-apps/bwrap --version
+
 # The launcher on Intentic OS's screen lists a sandbox's apps from the desktop entries in its data directories.
 # `winapp` writes its entries under the workspace, so they survive the container being recreated, as the prefixes do.
 ENV XDG_DATA_DIRS=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/work/.intentic/local/windows-apps/share

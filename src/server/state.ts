@@ -134,6 +134,7 @@ export class StateReader {
             wine: winapp?.wine != null && winapp.layer,
             screen: (winapp?.screen.available ?? false) || (games?.screen.available ?? false),
             screenGpu: winapp?.screen.gpu ?? games?.screen.gpu ?? false,
+            ...(games?.screen.idleCard === true ? { idleCard: true } : {}),
             gpuRun: games?.gpuRun.available ?? false,
             desktopRunning,
             vm: vm === undefined ? null : { gpu: vm.ready.gpu, noGpu: vm.ready.noGpu },

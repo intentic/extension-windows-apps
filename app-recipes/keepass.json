@@ -1,0 +1,35 @@
+{
+    "id": "keepass",
+    "name": "KeePass",
+    "summary": "Local password manager; your database stays on your machine.",
+    "category": "tools",
+    "homepage": "https://keepass.info",
+    "mark": {
+        "color": "#43a047"
+    },
+    "builds": {
+        "windows": {
+            "winget": "DominikReichl.KeePass",
+            "runs": "wine",
+            "installer": {
+                "url": "https://sourceforge.net/projects/keepass/files/KeePass%202.x/2.62/KeePass-2.62.msi/download",
+                "sha256": "9130dc16dfdabebbc1e8b584e4ed8b00c70040929327fbf9b648b3b9e12c27f1",
+                "version": "2.62.0",
+                "type": "msi",
+                "silentArgs": [
+                    "/qn"
+                ],
+                "sizeMB": 3
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "broken",
+                    "note": "Drew no window in testing (it is a .NET program)."
+                }
+            ]
+        }
+    }
+}

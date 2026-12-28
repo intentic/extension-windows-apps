@@ -1,0 +1,48 @@
+{
+    "id": "autohotkey",
+    "name": "AutoHotkey",
+    "summary": "Scripting language for keyboard shortcuts and Windows automation.",
+    "category": "tools",
+    "homepage": "https://www.autohotkey.com",
+    "mark": {
+        "slug": "autohotkey",
+        "color": "#1f6feb"
+    },
+    "builds": {
+        "windows": {
+            "winget": "AutoHotkey.AutoHotkey",
+            "runs": "wine",
+            "installer": {
+                "url": "https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.35/AutoHotkey_2.0.35.zip",
+                "sha256": "d7f5b40cfadcdab20cf3f1534d0a27bc7cc1a269731e4c4dad8525ca018f1e45",
+                "version": "2.0.35",
+                "type": "zip",
+                "exe": "AutoHotkey64.exe",
+                "silentArgs": [
+                    "UX\\install.ahk",
+                    "/installto",
+                    "C:\\Program Files\\AutoHotkey",
+                    "/silent"
+                ],
+                "sizeMB": 3
+            },
+            "note": "The project's ZIP installs itself with install.ahk. Its setup .exe leaves most files out: it unpacks with expand.exe, and Wine's says “cabinet extraction failed”.",
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "issues",
+                    "note": "The Dash shortcut shows an “Invalid arg” error."
+                },
+                {
+                    "at": "2026-12-28",
+                    "on": "Wine 12.0-rc2",
+                    "host": "cpu",
+                    "verdict": "issues",
+                    "note": "Its Dash and hotkeys work, but opening an .ahk file does not start it. Run AutoHotkey64.exe with the file instead."
+                }
+            ]
+        }
+    }
+}

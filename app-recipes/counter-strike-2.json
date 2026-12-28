@@ -1,0 +1,26 @@
+{
+    "id": "counter-strike-2",
+    "name": "Counter-Strike 2",
+    "summary": "Valve's tactical FPS; VAC is not kernel-level.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/730",
+    "mark": {
+        "slug": "counterstrike",
+        "color": "#d97706"
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 730,
+            "umu": "umu-730",
+            "needs": [
+                "gpu"
+            ],
+            "protondb": {
+                "tier": "gold",
+                "reports": 2018
+            }
+        }
+    }
+}

@@ -1,0 +1,32 @@
+{
+    "id": "process-explorer",
+    "name": "Process Explorer",
+    "summary": "Advanced Task Manager: processes, DLLs, handles and CPU graphs.",
+    "category": "tools",
+    "homepage": "https://learn.microsoft.com/sysinternals/downloads/process-explorer",
+    "mark": {
+        "color": "#0078d4"
+    },
+    "builds": {
+        "windows": {
+            "winget": "Microsoft.Sysinternals.ProcessExplorer",
+            "runs": "wine",
+            "installer": {
+                "url": "https://download.sysinternals.com/files/ProcessExplorer.zip",
+                "sha256": "6de3a2e79344720eadb5751817d5eaa35b8fdd5541fbc25e08f21f69e3884a22",
+                "version": "17.22",
+                "type": "zip",
+                "exe": "procexp64.exe",
+                "sizeMB": 4
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

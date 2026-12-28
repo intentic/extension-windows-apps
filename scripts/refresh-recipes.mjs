@@ -1,34 +1,39 @@
 #!/usr/bin/env node
-// Refreshes catalog/catalog.json from its upstream sources:
+// Refreshes the app recipes (app-recipes/<id>.json) from their upstream sources, writing only the files that change:
 //
-//   winget-pkgs (microsoft/winget-pkgs, MIT): for every entry whose install carries a `winget` id, the latest
-//   installer manifest is read and url / sha256 / version / silentArgs are updated when the package moved on.
-//   A changed pin means the entry was tested against different bytes: the report lists it for re-testing and the
-//   recorded verdicts are left untouched — a person re-tests in the pull request.
+//   winget-pkgs (microsoft/winget-pkgs, MIT): for every Windows build with an `installer` and a `winget` id, the latest
+//   installer manifest is read and url / sha256 / version / type / silentArgs are updated when the package moved on.
+//   A changed pin means the app was tried with different bytes: the report lists it for re-testing and the recorded
+//   runs are left untouched — a person re-tests in the pull request. A recipe on a project's ZIP where winget has only
+//   its installer (AutoHotkey, whose installer Wine cannot unpack) takes the version from winget and the same ZIP of
+//   that GitHub release, with the SHA-256 GitHub publishes for it.
 //
-//   ProtonDB (github.com/bdefore/protondb-data, ODbL/DbCL): for every entry with a steamAppId, `community.protondb`
-//   is refreshed — `reports` is counted from the licensed monthly report dump, `tier` from ProtonDB's public
-//   summaries endpoint (which publishes no licence; see `sources` in catalog.json for what attribution says).
+//   ProtonDB (github.com/bdefore/protondb-data, ODbL/DbCL): every `protondb` a recipe has is refreshed — `reports` is
+//   counted from the licensed monthly report dump, `tier` from ProtonDB's public summaries endpoint (which publishes no
+//   licence; app-recipes/README.md has the attribution).
 //
-// Usage: node scripts/catalog-import.mjs [--check]
-//   --check  print the report and exit 1 when anything would change; catalog.json is not written.
+// Usage: node scripts/refresh-recipes.mjs [--check]
+//   --check  print the report and exit 1 when anything would change; no recipe is written.
 //   GITHUB_TOKEN  honoured for api.github.com calls; without it the unauthenticated rate limit (60/h) applies and
-//                 entries that cannot be checked are reported and skipped, not fatal.
+//                 apps that cannot be checked are reported and skipped, not fatal.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const catalogPath = join(here, "..", "catalog", "catalog.json");
+const folder = join(here, "..", "app-recipes");
 const checkOnly = process.argv.includes("--check");
 const token = process.env.GITHUB_TOKEN || "";
 
 const PROTONDB_TIER = new Set(["platinum", "gold", "silver", "bronze", "borked", "native", "pending"]);
 const UA = { "User-Agent": "intentic-catalog-import", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 
-const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+const recipes = readdirSync(folder)
+  .filter((name) => name.endsWith(".json"))
+  .sort()
+  .map((name) => JSON.parse(readFileSync(join(folder, name), "utf8")));
 const changes = [];
 const warnings = [];
 
@@ -169,24 +174,38 @@ const latestWingetVersion = async (wingetId) => {
   return versions.sort(compareVersions).at(-1);
 };
 
-const refreshWinget = async (entry) => {
-  const wingetId = entry.install?.winget;
-  if (!wingetId) return;
+const isArchive = (inst) => ["zip", "portable"].includes(inst.installerType.toLowerCase());
+
+// The pin's own file in another release of its GitHub project: every mention of the old version becomes the new one.
+const sameFileOf = async (installer, version) => {
+  const [, repo, tag, file] = installer.url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\/([^/]+)\/([^/]+)$/) ?? [];
+  if (!repo) throw new Error(`winget has no archive of ${version}, and ${installer.url} is no GitHub release`);
+  const moved = (text) => text.replaceAll(installer.version, version);
+  const release = await (await ghGet(`https://api.github.com/repos/${repo}/releases/tags/${moved(tag)}`)).json();
+  const asset = release.assets?.find((one) => one.name === moved(file));
+  const sha256 = asset?.digest?.match(/^sha256:([0-9a-f]{64})$/)?.[1];
+  if (!sha256) throw new Error(`${repo} ${moved(tag)} has no ${moved(file)} with a SHA-256`);
+  return { url: asset.browser_download_url, sha256 };
+};
+
+const refreshWinget = async ({ id, builds }) => {
+  const { winget: wingetId, installer } = builds.windows ?? {};
+  if (!wingetId || !installer) return;
   let latest;
   try {
     latest = await latestWingetVersion(wingetId);
   } catch (err) {
     if (err.rateLimited) {
-      warnings.push(`${entry.id}: winget check skipped — unauthenticated GitHub rate limit (set GITHUB_TOKEN)`);
+      warnings.push(`${id}: winget check skipped — unauthenticated GitHub rate limit (set GITHUB_TOKEN)`);
       return;
     }
-    warnings.push(`${entry.id}: winget check failed — ${err.message}`);
+    warnings.push(`${id}: winget check failed — ${err.message}`);
     return;
   }
-  const wasVersion = entry.install.version;
+  const wasVersion = installer.version;
   // A rolling installer URL can be ahead of the manifest; never move the pin backwards.
   if (compareVersions(latest, wasVersion) < 0) {
-    warnings.push(`${entry.id}: winget ${wingetId} ${latest} is older than the pinned ${wasVersion} — kept catalog pin`);
+    warnings.push(`${id}: winget ${wingetId} ${latest} is older than the pinned ${wasVersion} — kept the pin`);
     return;
   }
   // Same version still gets checked: winget sometimes republishes a manifest with a corrected hash or URL.
@@ -194,31 +213,36 @@ const refreshWinget = async (entry) => {
   const raw = `https://raw.githubusercontent.com/microsoft/winget-pkgs/master/${manifestFile(wingetId, latest)}`;
   const res = await fetch(raw, { headers: { "User-Agent": UA["User-Agent"] } });
   if (!res.ok) {
-    warnings.push(`${entry.id}: manifest ${latest} fetch failed — ${res.status}`);
+    warnings.push(`${id}: manifest ${latest} fetch failed — ${res.status}`);
     return;
   }
   const { installers } = parseManifest(await res.text());
-  const inst = pickInstaller(installers, entry.install.type);
+  const inst = pickInstaller(installers, installer.type);
   if (!inst) {
-    warnings.push(`${entry.id}: no usable installer in ${wingetId} ${latest}`);
+    warnings.push(`${id}: no usable installer in ${wingetId} ${latest}`);
     return;
   }
-  const before = { url: entry.install.url, sha256: entry.install.sha256, version: entry.install.version, type: entry.install.type, silentArgs: entry.install.silentArgs };
-  entry.install.url = inst.url;
-  entry.install.sha256 = inst.sha256;
-  entry.install.version = latest;
-  entry.install.type = typeFor(inst, entry.install.type);
-  const silent = silentArgsFor(inst, entry.install.type);
-  if (silent) entry.install.silentArgs = silent;
-  // No known silent switches: keep whatever was verified by hand rather than dropping it.
-  const moved =
-    before.url !== entry.install.url ||
-    before.sha256 !== entry.install.sha256 ||
-    before.version !== entry.install.version ||
-    before.type !== entry.install.type ||
-    JSON.stringify(before.silentArgs) !== JSON.stringify(entry.install.silentArgs);
-  if (moved) {
-    changes.push({ id: entry.id, kind: "winget", from: before, to: { url: entry.install.url, sha256: entry.install.sha256, version: entry.install.version, type: entry.install.type, silentArgs: entry.install.silentArgs }, retest: true });
+  const pin = () => ({ url: installer.url, sha256: installer.sha256, version: installer.version, type: installer.type, silentArgs: installer.silentArgs });
+  const before = pin();
+  if (installer.type === "zip" && !installers.some(isArchive)) {
+    // The ZIP was chosen over winget's installer by hand, and so were its switches: only the version moves.
+    try {
+      Object.assign(installer, await sameFileOf(installer, latest), { version: latest });
+    } catch (err) {
+      warnings.push(`${id}: kept the pin — ${err.message}`);
+      return;
+    }
+  } else {
+    installer.url = inst.url;
+    installer.sha256 = inst.sha256;
+    installer.version = latest;
+    installer.type = typeFor(inst, installer.type);
+    const silent = silentArgsFor(inst, installer.type);
+    if (silent) installer.silentArgs = silent;
+    // No known silent switches: keep whatever was verified by hand rather than dropping it.
+  }
+  if (JSON.stringify(before) !== JSON.stringify(pin())) {
+    changes.push({ id, kind: "winget", from: before, to: pin(), retest: true });
   }
 };
 
@@ -268,28 +292,28 @@ const protonReports = async (appIds) => {
 };
 
 const refreshProtonDb = async () => {
-  const targets = catalog.entries.filter((e) => e.steamAppId && e.community?.protondb);
+  const targets = recipes.flatMap(({ id, builds }) => (builds.windows?.protondb ? [{ id, windows: builds.windows }] : []));
   if (!targets.length) return;
-  const counts = await protonReports(targets.map((e) => String(e.steamAppId)));
-  for (const entry of targets) {
-    const appId = String(entry.steamAppId);
+  const counts = await protonReports(targets.map(({ windows }) => String(windows.steamApp)));
+  for (const { id, windows } of targets) {
+    const appId = String(windows.steamApp);
     const reports = counts[appId] ?? 0;
     const sum = await fetch(`https://www.protondb.com/api/v1/reports/summaries/${appId}.json`, {
       headers: { "User-Agent": UA["User-Agent"] },
     });
     if (!sum.ok) {
-      warnings.push(`${entry.id}: ProtonDB summary ${appId} -> ${sum.status}`);
+      warnings.push(`${id}: ProtonDB summary ${appId} -> ${sum.status}`);
       continue;
     }
     const tier = (await sum.json()).tier;
     if (!PROTONDB_TIER.has(tier)) {
-      warnings.push(`${entry.id}: unknown ProtonDB tier "${tier}" for ${appId}`);
+      warnings.push(`${id}: unknown ProtonDB tier "${tier}" for ${appId}`);
       continue;
     }
-    const before = { ...entry.community.protondb };
-    entry.community.protondb = { tier, reports };
+    const before = windows.protondb;
+    windows.protondb = { tier, reports };
     if (before.tier !== tier || before.reports !== reports) {
-      changes.push({ id: entry.id, kind: "protondb", from: before, to: entry.community.protondb, retest: false });
+      changes.push({ id, kind: "protondb", from: before, to: windows.protondb, retest: false });
     }
   }
 };
@@ -298,7 +322,7 @@ const refreshProtonDb = async () => {
 
 const run = async () => {
   // Serial on purpose: the unauthenticated GitHub budget is small and shared.
-  for (const entry of catalog.entries) await refreshWinget(entry);
+  for (const recipe of recipes) await refreshWinget(recipe);
   try {
     await refreshProtonDb();
   } catch (err) {
@@ -306,7 +330,7 @@ const run = async () => {
   }
 
   const retest = changes.filter((c) => c.retest).map((c) => c.id);
-  console.log(`catalog-import: ${changes.length} change(s), ${warnings.length} warning(s)`);
+  console.log(`refresh-recipes: ${changes.length} change(s), ${warnings.length} warning(s)`);
   for (const c of changes) {
     console.log(`  ${c.id} (${c.kind}): ${JSON.stringify(c.from)} -> ${JSON.stringify(c.to)}`);
   }
@@ -317,19 +341,21 @@ const run = async () => {
 
   if (checkOnly) {
     if (changes.length) {
-      console.log("--check: catalog.json would change");
+      console.log("--check: recipes would change");
       process.exit(1);
     }
-    console.log("--check: catalog.json is up to date");
+    console.log("--check: every recipe is up to date");
     return;
   }
 
-  catalog.generatedAt = new Date().toISOString();
-  writeFileSync(catalogPath, JSON.stringify(catalog, null, 2) + "\n");
-  console.log(`wrote ${catalogPath}`);
+  const changed = new Set(changes.map((c) => c.id));
+  for (const recipe of recipes.filter(({ id }) => changed.has(id))) {
+    writeFileSync(join(folder, `${recipe.id}.json`), `${JSON.stringify(recipe, null, 4)}\n`);
+  }
+  console.log(`wrote ${changed.size} recipe(s) in ${folder}`);
 };
 
 run().catch((err) => {
-  console.error(`catalog-import: ${err.message}`);
+  console.error(`refresh-recipes: ${err.message}`);
   process.exit(2);
 });

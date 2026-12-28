@@ -1,0 +1,25 @@
+{
+    "id": "skyrim",
+    "name": "The Elder Scrolls V: Skyrim",
+    "summary": "Bethesda's dragon-slaying open-world RPG.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/489830",
+    "mark": {
+        "color": "#5d7a9c"
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 489830,
+            "umu": "umu-489830",
+            "needs": [
+                "gpu"
+            ],
+            "protondb": {
+                "tier": "gold",
+                "reports": 718
+            }
+        }
+    }
+}

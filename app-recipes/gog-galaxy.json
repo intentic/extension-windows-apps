@@ -1,0 +1,40 @@
+{
+    "id": "gog-galaxy",
+    "name": "GOG Galaxy",
+    "summary": "GOG's games client; DRM-free installs with automatic updates.",
+    "category": "games",
+    "kind": "store",
+    "homepage": "https://www.gog.com/galaxy",
+    "mark": {
+        "slug": "gogdotcom",
+        "color": "#8b46ff"
+    },
+    "builds": {
+        "windows": {
+            "winget": "GOG.Galaxy",
+            "runs": "wine",
+            "installer": {
+                "url": "https://content-system.gog.com/open_link/download?path=/open/galaxy/client/setup_galaxy_2.1.10.56.exe",
+                "sha256": "ec1ef3744a6ba365c022d5e114a482b74ff0496e00a91924ebdae401e2c9291b",
+                "version": "2.1.10.56",
+                "type": "exe",
+                "silentArgs": [
+                    "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES",
+                    "/NORESTART",
+                    "/SP-"
+                ],
+                "sizeMB": 342
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "broken",
+                    "note": "GalaxyClient.exe crashes at start."
+                }
+            ]
+        }
+    }
+}

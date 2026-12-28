@@ -4,6 +4,7 @@ import { errorMessage } from "@intentic/base/errors";
 import type { ExtensionServerApi } from "@intentic/extension-api";
 import { join } from "node:path";
 import type { z } from "zod";
+import { gamesIn, type RunningGame } from "./playing.js";
 
 // The one way this backend talks to bin/winapp, bin/games and bin/winvm. Short reads (`--json`) go through execFile
 // with a timeout and are parsed with the contract's schemas; a CLI that fails, times out or prints something else
@@ -47,6 +48,8 @@ export interface BackendIO {
     readonly execFile: ExecFileFn;
     readonly spawn: SpawnFn;
     readonly fetch: typeof fetch;
+    // The games running in this sandbox now (playing.ts).
+    readonly runningGames: () => Promise<readonly RunningGame[]>;
 }
 
 export const nodeExecFile: ExecFileFn = (file, args, options) =>
@@ -69,7 +72,7 @@ export const nodeExecFile: ExecFileFn = (file, args, options) =>
 
 export const nodeSpawn: SpawnFn = (file, args, options) => spawn(file, [...args], options) as unknown as SpawnedProcess;
 
-export const defaultIO = (): BackendIO => ({ execFile: nodeExecFile, spawn: nodeSpawn, fetch });
+export const defaultIO = (): BackendIO => ({ execFile: nodeExecFile, spawn: nodeSpawn, fetch, runningGames: () => gamesIn() });
 
 // Runs one short CLI read and parses its stdout with `schema`. Answers undefined — logged — on a spawn failure, a
 // timeout, a non-zero exit with no JSON, or output that does not match the contract.
@@ -130,7 +133,7 @@ export const cliRun = async (
 export const spawnDetached = (
     io: BackendIO,
     api: ExtensionServerApi,
-    spec: { readonly file: string; readonly args: readonly string[]; readonly logPath: string; readonly env?: NodeJS.ProcessEnv },
+    spec: { readonly file: string; readonly args: readonly string[]; readonly logPath: string; readonly env?: NodeJS.ProcessEnv; readonly onExit?: (code: number | null) => void },
 ): number | undefined => {
     let fd: number;
     try {
@@ -148,6 +151,9 @@ export const spawnDetached = (
         });
         child.unref();
         child.on("error", (error: unknown) => api.log(`spawn ${spec.file} failed: ${errorMessage(error)}`));
+        if (spec.onExit !== undefined) {
+            child.on("exit", (code: unknown) => spec.onExit?.(typeof code === "number" ? code : null));
+        }
         return child.pid;
     } catch (error) {
         api.log(`spawn ${spec.file} failed: ${errorMessage(error)}`);

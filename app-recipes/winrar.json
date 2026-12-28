@@ -1,0 +1,40 @@
+{
+    "id": "winrar",
+    "name": "WinRAR",
+    "summary": "Archiver for RAR and ZIP with solid compression.",
+    "category": "tools",
+    "homepage": "https://www.rarlab.com",
+    "mark": {
+        "color": "#2f7af6"
+    },
+    "builds": {
+        "windows": {
+            "winget": "RARLab.WinRAR",
+            "runs": "wine",
+            "installer": {
+                "url": "https://www.rarlab.com/rar/winrar-x64-730.exe",
+                "sha256": "fd96b506f92e06f5875734f7804ac8352058b892e547f6809f5c9946b83730b5",
+                "version": "7.30.0",
+                "type": "exe",
+                "silentArgs": [
+                    "-s1"
+                ],
+                "sizeMB": 4
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                },
+                {
+                    "at": "2026-12-28",
+                    "on": "Wine 12.0-rc2",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

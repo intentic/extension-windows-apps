@@ -31,7 +31,7 @@ An `apt-get install wine` in the running container is lost when the container is
 ## Tier 1: winapp
 
 ```sh
-winapp get notepadpp                                              # a curated catalog entry: pinned, checked, unattended
+winapp get notepad-plus-plus                                      # a curated catalog entry: pinned, checked, unattended
 winapp get discord                                                # opens Discord when done; returns once it is closed
 winapp install notepadpp ~/Downloads/npp.8.7.Installer.x64.exe   # installer on this sandbox's desktop
 winapp install tool ./tool.exe --portable                         # an exe that needs no installer
@@ -79,15 +79,20 @@ games play 620                                     # one of them, by its Steam a
 ```
 
 - Games need a GPU. `games` uses the owner's screen when this sandbox may draw there on a GPU, otherwise `gpu-run` when
-  it finds a GPU. On a Windows PC the owner's screen counts only with the xwayland image pack. A hosted sandbox has neither and is refused (exit 69). Say so plainly: drawing a 3D game on the CPU
-  does not give a playable result.
+  it finds a GPU. The screen counts only with X11 (xwayland-satellite), so a sandbox image too old to
+  carry it is refused until it is updated. A hosted sandbox has neither and is refused (exit 69). Say so plainly: drawing a 3D game on the CPU does not give a playable result.
 - Proton runs Windows games, not anti-cheat drivers. Games with kernel-level anti-cheat (Vanguard, and EasyAntiCheat
   or BattlEye where the publisher has not enabled Proton support) do not run here or in the VM. Tell the user that
   instead of trying.
 - Steam's own window may open where there is no GPU, drawn on the CPU on this sandbox's desktop, so the user can sign
   in and manage downloads. The games it starts still need a GPU: `games play` is refused without one, like `games run`.
-- Valve's Steam client warns when run as root. If it refuses to start, say so. Do not weaken the sandbox to get
-  around it.
+- Steam and Proton refuse to run as root, so `games` starts them as the user `player`, which the image layer makes. If
+  `games doctor` says that layer is missing, the environment needs a rebuild. Do not run Steam or umu-run yourself, and
+  do not weaken the sandbox for them: neither works as root, and neither needs a capability.
+- Keep games in the workspace. `player` cannot read `/root`, so a game there does not start.
+- A laptop often has two cards. `games` draws on the NVIDIA one when the sandbox has it. When `doctor` or a run says the
+  NVIDIA card was not lent, the game draws on the slow built-in one: ask the owner to turn on GPU passthrough for this
+  sandbox.
 
 ## Tier 3: winvm
 
@@ -136,7 +141,7 @@ display.
 | a DXVK app shows a black window on `--desktop` | DXVK needs Vulkan on a GPU | `winapp` switches to WineD3D on the desktop already. Use `--screen` for speed |
 | app needs a real driver, DRM, or a kernel component | Wine cannot load Windows drivers | tier 3, `winvm` |
 | first run sits on "updating the Wine configuration" | prefix being created | wait. It takes about a minute on a fresh prefix |
-| an app or game stutters, `wineserver` busy on the CPU | no `/dev/ntsync`, so every Windows wait goes through wineserver | `winapp doctor` says whether it is here. On Intentic OS ask the owner to turn on "Game controllers" for this sandbox, which hands it in at the next update |
+| an app or game stutters, `wineserver` busy on the CPU | no `/dev/ntsync`, so every Windows wait goes through wineserver | `winapp doctor` says whether it is here. On Intentic OS a sandbox allowed on the owner's screen gets it at its next update |
 
 To see what went wrong, run with `WINEDEBUG=err+all` (the tools default to `-all`).
 

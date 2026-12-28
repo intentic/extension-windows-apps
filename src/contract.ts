@@ -1,3 +1,4 @@
+import { RecipeHostSchema } from "@intentic/sandbox-contract/schemas/app-recipe";
 import { z } from "zod";
 
 // The windows-apps extension's own wire shapes, shared by its two halves and used by nobody else:
@@ -6,130 +7,20 @@ import { z } from "zod";
 //   is the spec they are written to, and src/server parses what they print with it.
 // - the backend (src/server) reads those, works out the "Backend" shapes, and answers the core Apps view in the core's
 //   own shapes (server/native-apps.ts), which are not here.
+// The catalog has no shape of its own either: each app in app-recipes/ is one of the core's recipes
+// (@intentic/sandbox-contract/schemas/app-recipe).
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The catalog (catalog/catalog.json): curated, pinned, hand-tested entries plus facts imported from public sources.
-// ---------------------------------------------------------------------------------------------------------------------
-
-// How well an entry runs on one class of host, as we tested it. `untested` is a real answer, never a guess dressed up.
-export const VerdictSchema = z.enum(["works", "issues", "broken", "untested"]);
-export type Verdict = z.infer<typeof VerdictSchema>;
-
-// Where a Windows program can draw, from worst to best:
+// Where a Windows program can draw, from worst to best, as a recipe's runs name it (the core's RecipeHostSchema):
 // cpu    this sandbox's own desktop, drawn on the CPU (WineD3D); every sandbox with the image layer has it
 // gpu    this sandbox's own desktop through gpu-run, on a GPU this sandbox may use (games only)
 // screen the owner's screen on Intentic OS, on its GPU (DXVK/VKD3D)
-export const HostClassSchema = z.enum(["cpu", "gpu", "screen"]);
+export const HostClassSchema = RecipeHostSchema;
 export type HostClass = z.infer<typeof HostClassSchema>;
 
-// Which tool runs it: winapp (Wine), games (Proton outside Steam), Steam itself (games installed inside Steam), winvm.
+// Which tool runs it, as a recipe's `runs` names it: winapp (Wine), games (Proton outside Steam), Steam itself (games
+// installed inside Steam), winvm.
 export const TierSchema = z.enum(["wine", "proton", "steam", "vm"]);
 export type Tier = z.infer<typeof TierSchema>;
-
-export const CatalogKindSchema = z.enum(["store", "app", "game"]);
-export type CatalogKind = z.infer<typeof CatalogKindSchema>;
-
-// A pinned download: the exact bytes we tested, checked against their SHA-256 before anything runs.
-export const CatalogInstallSchema = z.object({
-    url: z.string().url(),
-    sha256: z.string().regex(/^[0-9a-f]{64}$/),
-    version: z.string().min(1),
-    // exe/msi: an installer winapp runs; zip: an archive holding a portable app, unpacked then copied in (--portable);
-    // portable-exe: the program itself, copied into the prefix (--portable).
-    type: z.enum(["exe", "msi", "zip", "portable-exe"]),
-    // Arguments for an unattended run (NSIS `/S`, Inno `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`, msi `/qn`). Absent:
-    // the installer needs a person to click through it, and the view says so. Empty: it runs unattended as it is
-    // (Squirrel's Setup.exe installs behind a splash and starts the app; its --silent skips that first start, which
-    // Discord needs).
-    silentArgs: z.array(z.string()).optional(),
-    // The program for the launcher when the installer makes no Start-menu shortcut (winapp --exe), or, for zip, the
-    // program inside the archive, relative to its root.
-    exe: z.string().optional(),
-    // winetricks verbs run before the installer (winapp --tricks).
-    tricks: z.array(z.string()).optional(),
-    // Download size, for the row; what lands on disk after installing is measured, not promised.
-    sizeMB: z.number().positive().optional(),
-    // The winget package this pin was read from (scripts/catalog-import.mjs refreshes url, sha256, version from it).
-    winget: z.string().optional(),
-});
-export type CatalogInstall = z.infer<typeof CatalogInstallSchema>;
-
-export const ProtonDbTierSchema = z.enum(["platinum", "gold", "silver", "bronze", "borked", "native", "pending"]);
-export type ProtonDbTier = z.infer<typeof ProtonDbTierSchema>;
-
-export const CatalogEntrySchema = z.object({
-    // A slug (also the Wine prefix name it installs into): lowercase letters, digits, dot, dash, underscore.
-    id: z.string().regex(/^[a-z0-9][a-z0-9._-]*$/),
-    name: z.string().min(1),
-    kind: CatalogKindSchema,
-    // A shelf a reader recognises: "Stores", "Utilities", "Media", "Internet", "Development", "Office", "Games".
-    category: z.string().min(1),
-    // One line, at most 80 characters.
-    summary: z.string().min(1).max(80),
-    // The tile's colour: the brand's own.
-    color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
-    // Its simple-icons slug, drawn on that colour in the Apps view; absent where simple-icons has none (the tile then
-    // draws the name's first letter). Only a slug cdn.simpleicons.org answers.
-    icon: z
-        .string()
-        .regex(/^[a-z0-9]+$/)
-        .optional(),
-    // The Apps view's shelf, where `category` alone does not say it (Discord is "Internet" here and "chat" there).
-    shelf: z.enum(["chat", "office", "design", "media", "tools", "games", "other"]).optional(),
-    homepage: z.string().url().optional(),
-    tier: TierSchema,
-    // wine/proton entries: how to get it. Absent for Steam itself (games steam fetches Valve's pinned bootstrap) and for
-    // games installed through Steam (`steamAppId`).
-    install: CatalogInstallSchema.optional(),
-    steamAppId: z.number().int().positive().optional(),
-    // The umu database id (umu-<steam app id> or a store's), which picks the game's protonfixes.
-    umuId: z.string().optional(),
-    // What it cannot run without. A game always needs a GPU; `kvm` is the VM tier's.
-    requires: z
-        .object({
-            gpu: z.boolean().optional(),
-            kvm: z.boolean().optional(),
-            d3d12: z.boolean().optional(),
-        })
-        .default({}),
-    // Kernel-level anti-cheat runs neither under Proton nor in the VM: listed so a search answers, never installable.
-    antiCheat: z.literal("kernel").optional(),
-    verdicts: z.object({ cpu: VerdictSchema, gpu: VerdictSchema, screen: VerdictSchema }),
-    // One line shown beside an `issues` or `broken` verdict: what goes wrong, in the reader's words.
-    note: z.string().max(120).optional(),
-    // Imported facts, never a verdict on their own.
-    community: z
-        .object({
-            protondb: z.object({ tier: ProtonDbTierSchema, reports: z.number().int().nonnegative() }).optional(),
-            deck: z.enum(["verified", "playable", "unsupported", "unknown"]).optional(),
-        })
-        .optional(),
-    // Each time we tested it by hand: when, on which Wine, on which host class, and what we saw.
-    tested: z
-        .array(z.object({ at: z.string(), wine: z.string(), host: HostClassSchema, verdict: VerdictSchema, by: z.string().optional() }))
-        .default([]),
-    // Its winget id: the Apps view's listing carries it, so the core's device source installs it natively on a Windows
-    // computer of the owner's.
-    winget: z.string().optional(),
-});
-export type CatalogEntry = z.infer<typeof CatalogEntrySchema>;
-
-export const CatalogSourceSchema = z.object({
-    id: z.enum(["intentic", "winget", "protondb", "umu", "steam"]),
-    name: z.string(),
-    url: z.string().url(),
-    licence: z.string(),
-    // What the licence asks us to say wherever its facts are shown.
-    attribution: z.string().optional(),
-});
-
-export const CatalogSchema = z.object({
-    version: z.literal(1),
-    generatedAt: z.string(),
-    sources: z.array(CatalogSourceSchema),
-    entries: z.array(CatalogEntrySchema),
-});
-export type Catalog = z.infer<typeof CatalogSchema>;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // CLI output (what bin/winapp, bin/games and bin/winvm print or write; src/server parses it with these)
@@ -152,7 +43,8 @@ export type WinappDoctor = z.infer<typeof WinappDoctorSchema>;
 // `games doctor --json`
 export const GamesDoctorSchema = z.object({
     umu: z.string().nullable(), // path to umu-run, or null
-    screen: z.object({ available: z.boolean(), gpu: z.boolean() }),
+    // `idleCard`: this computer has an NVIDIA card beside the chip its screen hangs on, and it is not lent to this sandbox.
+    screen: z.object({ available: z.boolean(), gpu: z.boolean(), idleCard: z.boolean().optional() }),
     gpuRun: z.object({ available: z.boolean(), detail: z.string() }),
     steam: z.object({ installed: z.boolean(), running: z.boolean(), dir: z.string() }),
     ntsync: z.boolean(),
@@ -188,7 +80,7 @@ export const WinappListItemSchema = z.object({
     created: z.string().optional(),
     source: z.string().optional(),
     exe: z.string().optional(),
-    // The catalog entry it was installed from (`winapp get`), absent for one installed from a file.
+    // The recipe it was installed from (`winapp get`), absent for one installed from a file.
     catalogId: z.string().optional(),
     gpu: z.object({ dxvk: z.boolean() }).optional(),
     entries: z.array(AppEntrySchema).default([]),
@@ -208,7 +100,7 @@ export const SteamGameSchema = z.object({
     name: z.string(),
     installDir: z.string(),
     sizeBytes: z.number().nonnegative(),
-    // StateFlags read as words: 4 is fully installed; anything else is mid-download or mid-update.
+    // StateFlags read as words (bin/games steamState): "updating" is what cannot be played yet, or is being written now.
     state: z.enum(["installed", "updating"]),
     lastPlayed: z.string().optional(),
 });
@@ -272,6 +164,8 @@ export const HostFactsSchema = z.object({
     // Where apps draw: the owner's screen when this sandbox may draw there, else the sandbox desktop.
     screen: z.boolean(),
     screenGpu: z.boolean(),
+    // An NVIDIA card in the screen's computer that this sandbox was not lent: games there draw on the weaker chip.
+    idleCard: z.boolean().optional(),
     gpuRun: z.boolean(),
     desktopRunning: z.boolean(),
     vm: z.object({ gpu: z.boolean(), noGpu: z.boolean() }).nullable(),
@@ -288,7 +182,8 @@ export const VerdictReasonSchema = z.enum([
     "d3d12", // Direct3D 12 and no GPU on the owner's screen
     "disk", // less free space than the download needs, three times over
     "broken", // tested here: does not work
-    "issues", // tested here: works with the problem `note` says
+    "idle-card", // a game, and this computer's graphics card is not lent to this sandbox
+    "issues", // tested here: works with the problem the run's `note` says
     "works", // tested here: works
     "untested", // nobody tested it on this class of host yet
 ]);
@@ -303,7 +198,7 @@ export const VerdictFixSchema = z.discriminatedUnion("kind", [
 ]);
 export type VerdictFix = z.infer<typeof VerdictFixSchema>;
 
-// An entry's verdict FOR THIS SANDBOX: the catalog's verdict for the host class this sandbox is, lowered by what it
+// A recipe's verdict FOR THIS SANDBOX: what its latest run on the host class this sandbox is showed, lowered by what it
 // lacks. Worked out by verdict.ts, a pure function the backend calls.
 export const LocalVerdictSchema = z.object({
     level: z.enum(["works", "issues", "blocked", "untested"]),

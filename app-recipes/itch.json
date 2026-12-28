@@ -1,0 +1,38 @@
+{
+    "id": "itch",
+    "name": "itch",
+    "summary": "itch.io's desktop app for buying and installing indie games.",
+    "category": "games",
+    "kind": "store",
+    "homepage": "https://itch.io/app",
+    "mark": {
+        "slug": "itchdotio",
+        "color": "#ff5c5c"
+    },
+    "builds": {
+        "windows": {
+            "winget": "ItchIo.Itch",
+            "runs": "wine",
+            "installer": {
+                "url": "https://broth.itch.zone/install-itch/windows-amd64/1.31.0+808e1c8/archive/default",
+                "sha256": "4d0e2f46efefebe90a5cf4920c5b88ba93623dc2400c7733fa50d5c89dc698d5",
+                "version": "26.22.0",
+                "type": "zip",
+                "exe": "itch-setup.exe",
+                "silentArgs": [
+                    "--silent"
+                ],
+                "sizeMB": 7
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "issues",
+                    "note": "Its installer opens the app when done; the install finishes once you close it."
+                }
+            ]
+        }
+    }
+}

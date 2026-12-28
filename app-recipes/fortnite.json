@@ -1,0 +1,22 @@
+{
+    "id": "fortnite",
+    "name": "Fortnite",
+    "summary": "Epic's battle royale; EAC anti-cheat needs Windows.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://www.fortnite.com",
+    "mark": {
+        "slug": "fortnite",
+        "color": "#9d4dbb"
+    },
+    "builds": {
+        "windows": {
+            "runs": "proton",
+            "needs": [
+                "gpu"
+            ],
+            "antiCheat": "kernel",
+            "note": "No Steam app ID; Easy Anti-Cheat blocks Proton and VMs."
+        }
+    }
+}

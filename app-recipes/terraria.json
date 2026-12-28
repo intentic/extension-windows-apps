@@ -1,0 +1,25 @@
+{
+    "id": "terraria",
+    "name": "Terraria",
+    "summary": "2D sandbox adventure through digging, fighting and building.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/105600",
+    "mark": {
+        "color": "#43a047"
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 105600,
+            "umu": "umu-105600",
+            "needs": [
+                "gpu"
+            ],
+            "protondb": {
+                "tier": "platinum",
+                "reports": 476
+            }
+        }
+    }
+}

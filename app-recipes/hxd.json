@@ -1,0 +1,31 @@
+{
+    "id": "hxd",
+    "name": "HxD",
+    "summary": "Fast hex editor and disk editor for Windows.",
+    "category": "tools",
+    "homepage": "https://mh-nexus.de/en/hxd/",
+    "mark": {
+        "color": "#2471a3"
+    },
+    "builds": {
+        "windows": {
+            "winget": "MHNexus.HxD",
+            "runs": "wine",
+            "installer": {
+                "url": "https://mh-nexus.de/downloads/HxDSetup.zip",
+                "sha256": "5065041c7b03c24b9533a5b32b33db58f2b4924cd84bed41834ff2db51c1cb7c",
+                "version": "2.5",
+                "type": "zip",
+                "exe": "HxDSetup.exe",
+                "silentArgs": [
+                    "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES",
+                    "/NORESTART",
+                    "/SP-"
+                ],
+                "sizeMB": 3
+            },
+            "note": "Download is a zip wrapping HxDSetup.exe (Inno); extract and run it once."
+        }
+    }
+}

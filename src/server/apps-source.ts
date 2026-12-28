@@ -1,5 +1,6 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import type { AppsHandlers, AppsCallContext, ExtensionServerApi } from "@intentic/extension-api";
+import type { AppRecipe } from "@intentic/sandbox-contract/schemas/app-recipe";
 import {
     type AppFixInput,
     type AppFixStarted,
@@ -15,8 +16,8 @@ import {
     SANDBOX_PLACE as SANDBOX,
 } from "@intentic/sandbox-contract/schemas/native-apps";
 import { basename, extname, resolve, sep } from "node:path";
-import type { Catalog, CatalogEntry, HostFacts, Job, Where } from "../contract.js";
-import { localVerdict } from "../verdict.js";
+import type { HostFacts, Job, SteamGame, Where } from "../contract.js";
+import { localVerdict, windowsOf } from "../verdict.js";
 import {
     type AppKeyRef,
     fallbackMark,
@@ -33,6 +34,7 @@ import {
     noteOf,
     opensOf,
     parseKey,
+    recipeMark,
     SOURCE,
     VM_LISTING,
     VM_NAME,
@@ -41,7 +43,7 @@ import {
 } from "./apps-map.js";
 import { sharedResultsNow } from "./catalog.js";
 import { type BackendIO, cliRun } from "./cli.js";
-import { type FixDesk, type FixSubject, type PressedFix, PREFIX_HOW, startFix } from "./fix.js";
+import { askedOf, type FixDesk, type FixSubject, PREFIX_HOW, startFix } from "./fix.js";
 import type { Jobs } from "./jobs.js";
 import { spawnLaunch, watchForWindow } from "./launch.js";
 import { windowClassesOf, type StateReader } from "./state.js";
@@ -59,10 +61,16 @@ export const FILE_TYPES: readonly string[] = [".exe", ".msi", ".zip"];
 // desktop). Under the daemon's minute for a press.
 const WINDOW_WAIT_MS = 15_000;
 
+// How long Open watches a program it started on the owner's screen for an end with an error before it answers.
+const SCREEN_WAIT_MS = 3_000;
+
 // How long an install handed to Steam (its install dialog) waits for the game to show in Steam's library before it is
 // forgotten, and how long a finished one stays.
 const STEAM_ASK_MS = 30 * 60 * 1000;
 const STEAM_DONE_MS = 5 * 60 * 1000;
+
+// The id of a download Steam does without having been asked from here, before the game's number.
+const STEAM_DOWNLOAD = "steam-download-";
 
 const STEAM_CLASSES = ["steam", "steamwebhelper"];
 const FREERDP_CLASSES = ["xfreerdp3", "xfreerdp", "sdl-freerdp3", "sdl-freerdp"];
@@ -125,7 +133,7 @@ export const workspaceInstaller = (workspaceRoot: string, path: string): string 
 interface SteamAsk {
     readonly id: string;
     readonly appId: number;
-    readonly entry: CatalogEntry;
+    readonly recipe: AppRecipe;
     readonly startedAt: string;
     doneAt?: string;
 }
@@ -136,10 +144,12 @@ export interface AppsSourceDeps {
     readonly jobs: Jobs;
     readonly reader: StateReader;
     readonly desk: FixDesk;
-    readonly catalog: () => Catalog | undefined;
+    // Every app recipe, as it is on disk now.
+    readonly recipes: () => readonly AppRecipe[];
     // Test seams: how long Open waits for a window, and how often it looks.
     readonly windowWaitMs?: number;
     readonly windowPollMs?: number;
+    readonly screenWaitMs?: number;
 }
 
 let seq = 0;
@@ -148,14 +158,25 @@ const nextId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}
 export const createAppsSource = (deps: AppsSourceDeps) => {
     const { api, io, jobs, reader, desk } = deps;
     const steamAsks = new Map<string, SteamAsk>();
+    // The downloads Steam started by itself or from its own window, by the game's number, and when each was first seen.
+    const steamDownloads = new Map<number, string>();
+    // The ended jobs a state read has already looked behind.
+    let knownEnded: ReadonlySet<string> = new Set();
 
-    const entries = (): readonly CatalogEntry[] => deps.catalog()?.entries ?? [];
-    const entryById = (id: string | undefined): CatalogEntry | undefined => (id === undefined ? undefined : entries().find((entry) => entry.id === id));
-    // A prefix `winapp get` made names its catalog entry; one installed from a file by hand (`winapp install discord
-    // ./DiscordSetup.exe`) is the catalog's entry when its name is that entry's id.
-    const entryOfPrefix = (item: { readonly catalogId?: string | undefined; readonly name: string }): CatalogEntry | undefined =>
-        entryById(item.catalogId) ?? entryById(item.name);
-    const entryForJob = (job: Job): CatalogEntry | undefined => (job.kind === "steam" ? entryById("steam") : entryById(job.catalogId));
+    // The recipes, read from disk once for each question the Apps view asks.
+    const catalog = () => {
+        const all = deps.recipes();
+        const byId = (id: string | undefined): AppRecipe | undefined => all.find((recipe) => recipe.id === id);
+        return {
+            all,
+            byId,
+            // A prefix `winapp get` made names its app; one installed from a file by hand (`winapp install discord
+            // ./DiscordSetup.exe`) is the app whose id its name is.
+            ofPrefix: (item: { readonly catalogId?: string | undefined; readonly name: string }): AppRecipe | undefined => byId(item.catalogId) ?? byId(item.name),
+            ofJob: (job: Job): AppRecipe | undefined => byId(job.kind === "steam" ? "steam" : job.catalogId),
+            ofSteamApp: (steamApp: number): AppRecipe | undefined => all.find((recipe) => windowsOf(recipe).steamApp === steamApp),
+        };
+    };
     const whereOf = (host: HostFacts): Where => (host.screen ? "screen" : "desktop");
 
     const sandboxOnly = (place: string): void => {
@@ -182,7 +203,7 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
             return refuse("This sandbox may not draw on your screen now. Open it on the sandbox desktop instead.");
         }
         const before = where === "desktop" && host.desktopRunning ? new Set((await desktopWindows(api)).map((window) => window.id)) : new Set<string>();
-        spawnLaunch(io, api, {
+        const launched = spawnLaunch(io, api, {
             tool,
             args: [...args, where === "screen" ? "--screen" : "--desktop", ...(options.tail ?? [])],
             logName: nextId("launch"),
@@ -192,7 +213,12 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
         if (where === "desktop" && options.watch !== undefined) {
             watchForWindow(api, { ...options.watch, windowClasses: match.classes, resultsDir: await reader.localDir() });
         }
-        if (where === "screen" || !host.desktopRunning) {
+        if (where === "screen") {
+            // Nothing here sees the owner's screen, so a program that ends as it starts would leave them looking at nothing.
+            const failure = await launched.failedWithin(deps.screenWaitMs ?? SCREEN_WAIT_MS);
+            return failure === undefined ? { opens: opensOf(where) } : refuse(`It closed as it opened${failure === "" ? "." : `: ${failure}`}`);
+        }
+        if (!host.desktopRunning) {
             return { opens: opensOf(where) };
         }
         const window = await waitForWindow(api, { ...match, before }, { ms: deps.windowWaitMs ?? WINDOW_WAIT_MS, everyMs: deps.windowPollMs, signal: context.signal });
@@ -217,10 +243,10 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
                 op: "install" as const,
                 place: SANDBOX,
                 source: SOURCE,
-                listing: ask.entry.id,
+                listing: ask.recipe.id,
                 key: keyOf({ kind: "steam-game", appId: ask.appId }),
-                name: ask.entry.name,
-                mark: markOf(ask.entry.color, ask.entry.icon),
+                name: ask.recipe.name,
+                mark: recipeMark(ask.recipe),
                 fixable: false,
                 startedAt: ask.startedAt,
                 updatedAt: ask.doneAt ?? new Date(now).toISOString(),
@@ -235,50 +261,91 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
         });
     };
 
+    // What Steam downloads without having been asked from here, as jobs too (2026-12-28: such a game stood in the view with a
+    // red mark, "still downloading", and kept it after the download was over: the view asks again only while a job runs).
+    const steamDownloadJobs = (games: readonly SteamGame[], recipeOf: (appId: number) => AppRecipe | undefined): AppJob[] => {
+        const asked = new Set([...steamAsks.values()].map((ask) => ask.appId));
+        const downloading = games.filter((game) => game.state === "updating" && !asked.has(game.appId));
+        for (const appId of steamDownloads.keys()) {
+            if (!downloading.some((game) => game.appId === appId)) {
+                steamDownloads.delete(appId);
+            }
+        }
+        const now = new Date().toISOString();
+        return downloading.map((game): AppJob => {
+            const startedAt = steamDownloads.get(game.appId) ?? now;
+            steamDownloads.set(game.appId, startedAt);
+            const { key, listing, name, mark } = installedSteamGame(game, recipeOf(game.appId), false, undefined, "screen");
+            return {
+                id: `${STEAM_DOWNLOAD}${game.appId}`,
+                op: "install",
+                place: SANDBOX,
+                source: SOURCE,
+                ...(listing === undefined ? {} : { listing }),
+                key,
+                name,
+                mark,
+                phase: "download",
+                detail: "Steam is downloading it",
+                fixable: false,
+                startedAt,
+                updatedAt: now,
+            };
+        });
+    };
+
     const state = async (places: readonly AppPlaceInfo[]): Promise<AppSourceAnswer> => {
         if (!places.some((place) => place.place === SANDBOX)) {
             return { listings: [], fits: [], installed: [], jobs: [] };
         }
-        const [host, items, steam, vmDoctor, jobList, last] = await Promise.all([
+        // The jobs first: what one that has just ended brought is read anew, not from a list kept since before it ended.
+        // The daemon stops asking once nothing runs, so this answer is the one the view keeps (2026-12-28: Steam, freshly
+        // installed, stayed out of the view until the page was loaded again).
+        const jobList = await jobs.refresh();
+        const ended = jobList.filter((job) => job.state !== "running").map((job) => job.id);
+        if (ended.some((id) => !knownEnded.has(id))) {
+            reader.forget("list", "library", "games", "vm");
+        }
+        knownEnded = new Set(ended);
+        const [host, items, steam, vmDoctor, last, playing] = await Promise.all([
             reader.hostFacts(),
             reader.listItems(),
             reader.steam(),
             reader.vmDoctor(),
-            jobs.refresh(),
             reader.lastResults(),
+            io.runningGames(),
         ]);
-        const catalog = entries();
+        const recipes = catalog();
         const shared = sharedResultsNow(api, io);
-        const byAppId = new Map(catalog.flatMap((entry) => (entry.steamAppId === undefined ? [] : [[entry.steamAppId, entry] as const])));
         const where = whereOf(host);
-        const listed = catalog.flatMap((entry) => {
-            const listing = listingOf(entry);
-            return listing === undefined ? [] : [{ entry, listing }];
-        });
 
         // The desktop's windows only while something waits for a click in one.
         const waiting = jobList.some((job) => job.state === "running" && job.phase === "installer" && job.interactive) || steamAsks.size > 0;
         const windows = waiting && host.desktopRunning ? await desktopWindows(api) : [];
         const installerWindow = (job: Job): string | undefined =>
             job.phase === "installer" && job.interactive && job.windowClass !== undefined
-                ? findAppWindow(windows, [job.windowClass], { title: entryForJob(job)?.name })?.id
+                ? findAppWindow(windows, [job.windowClass], { title: recipes.ofJob(job)?.name })?.id
                 : undefined;
 
         return {
-            listings: [...listed.map(({ listing }) => listing), ...(vmDoctor === undefined ? [] : [vmListing()])],
+            listings: [...recipes.all.map(listingOf), ...(vmDoctor === undefined ? [] : [vmListing()])],
             fits: [
-                ...listed.map(({ entry }) => fitOf(entry, localVerdict(entry, host), shared[entry.id])),
+                ...recipes.all.map((recipe) => fitOf(recipe, localVerdict(recipe, host), shared[recipe.id])),
                 ...(vmDoctor === undefined ? [] : [vmFit(vmDoctor)]),
             ],
             installed: [
-                ...items.map((item) => installedPrefix(item, entryOfPrefix(item), last.get(item.name), item.running?.where ?? where)),
-                ...(steam.installed ? [installedSteam(entryById("steam"), steam.running, where)] : []),
-                ...steam.games.map((game) => installedSteamGame(game, byAppId.get(game.appId), last.get(`steam-${game.appId}`), where)),
+                ...items.map((item) => installedPrefix(item, recipes.ofPrefix(item), last.get(item.name), item.running?.where ?? where)),
+                ...(steam.installed ? [installedSteam(recipes.byId("steam"), steam.running, last.get("steam"), where)] : []),
+                ...steam.games.map((game) => {
+                    const running = playing.some((one) => one.appId === game.appId);
+                    return installedSteamGame(game, recipes.ofSteamApp(game.appId), running, last.get(`steam-${game.appId}`), where);
+                }),
                 ...(vmDoctor?.vms ?? []).flatMap((vm) => installedVm(vm, where) ?? []),
             ],
             jobs: [
-                ...jobList.map((job) => jobOf(job, entryForJob(job), installerWindow(job))),
+                ...jobList.map((job) => jobOf(job, recipes.ofJob(job), installerWindow(job))),
                 ...steamAskJobs(steam.games, findAppWindow(windows, STEAM_CLASSES, { title: "Steam" })?.id),
+                ...steamDownloadJobs(steam.games, recipes.ofSteamApp),
             ],
         };
     };
@@ -304,40 +371,42 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
             reader.forget("vm");
             return jobOf(job, undefined);
         }
-        const entry = entryById(input.listing);
-        if (entry === undefined) {
+        const recipe = catalog().byId(input.listing);
+        if (recipe === undefined) {
             return refuse(`"${input.listing}" is not in the Windows apps catalog.`);
         }
         const host = await reader.hostFacts();
-        const local = localVerdict(entry, host);
+        const local = localVerdict(recipe, host);
         if (local.level === "blocked") {
-            return refuse(noteOf(entry, local) ?? `${entry.name} cannot run in this sandbox.`);
+            return refuse(noteOf(recipe, local) ?? `${recipe.name} cannot run in this sandbox.`);
         }
-        if (isSteamClient(entry)) {
+        const { color } = recipe.mark;
+        if (isSteamClient(recipe)) {
             if ((await reader.steam()).installed) {
                 return refuse("Steam is already installed.");
             }
-            return jobOf(jobs.start({ kind: "steam", name: "steam", title: "Install Steam", color: entry.color, catalogId: entry.id, tool: "games", args: ["steam", "--install-only"] }), entry);
+            return jobOf(jobs.start({ kind: "steam", name: "steam", title: "Install Steam", color, catalogId: recipe.id, tool: "games", args: ["steam", "--install-only"] }), recipe);
         }
-        if (entry.tier === "steam" && entry.steamAppId !== undefined) {
-            return installThroughSteam(entry, entry.steamAppId, host);
+        const { runs, steamApp, installer } = windowsOf(recipe);
+        if (runs === "steam" && steamApp !== undefined) {
+            return installThroughSteam(recipe, steamApp, host);
         }
-        if (entry.tier !== "wine" || entry.install === undefined) {
-            return refuse(`${entry.name} has no installer this sandbox can run.`);
+        if (runs !== "wine" || installer === undefined) {
+            return refuse(`${recipe.name} has no installer this sandbox can run.`);
         }
-        const job = jobs.start({ kind: "install", name: entry.id, title: `Install ${entry.name}`, color: entry.color, catalogId: entry.id, tool: "winapp", args: ["get", entry.id] });
-        return jobOf(job, entry);
+        const job = jobs.start({ kind: "install", name: recipe.id, title: `Install ${recipe.name}`, color, catalogId: recipe.id, tool: "winapp", args: ["get", recipe.id] });
+        return jobOf(job, recipe);
     };
 
     // A catalog game installs through Steam: Steam opens its install dialog (steam://install), the person picks Install
     // there, and the game shows in Steam's library, which the state read watches.
-    const installThroughSteam = async (entry: CatalogEntry, appId: number, host: HostFacts): Promise<AppJob> => {
+    const installThroughSteam = async (recipe: AppRecipe, appId: number, host: HostFacts): Promise<AppJob> => {
         const steam = await reader.steam();
         if (!steam.installed) {
-            return refuse(`${entry.name} installs through Steam: install Steam first.`);
+            return refuse(`${recipe.name} installs through Steam: install Steam first.`);
         }
         if (steam.games.some((game) => game.appId === appId)) {
-            return refuse(`Steam already has ${entry.name}.`);
+            return refuse(`Steam already has ${recipe.name}.`);
         }
         const where = whereOf(host);
         spawnLaunch(io, api, {
@@ -348,7 +417,7 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
             desktopRunning: host.desktopRunning,
         });
         reader.forget("games", "library");
-        const ask: SteamAsk = { id: nextId(`steam-game-${appId}`), appId, entry, startedAt: new Date().toISOString() };
+        const ask: SteamAsk = { id: nextId(`steam-game-${appId}`), appId, recipe, startedAt: new Date().toISOString() };
         steamAsks.set(ask.id, ask);
         return steamAskJobs(steam.games, undefined).find((one) => one.id === ask.id) ?? refuse("Steam did not take the install.");
     };
@@ -377,7 +446,7 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
                     return refuse("Its installer left nothing to open.");
                 }
                 const runId = nextId("run");
-                const title = entryOfPrefix(item)?.name ?? item.entries[0]?.name;
+                const title = catalog().ofPrefix(item)?.name ?? item.entries[0]?.name;
                 reader.forget("list");
                 // The run id goes to winapp too: its `run` result line and the watcher's `window` line must share it, or no
                 // run would ever count as working in the compatibility reports.
@@ -442,12 +511,12 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
                 if (item === undefined) {
                     return refuse(`No Windows app "${ref.name}" is installed.`);
                 }
-                const entry = entryOfPrefix(item);
+                const recipe = catalog().ofPrefix(item);
                 if ((await cliRun(io, api, "winapp", ["remove", ref.name, "--yes"])) !== 0) {
                     return refuse(`winapp could not remove "${ref.name}".`);
                 }
                 reader.forget("list");
-                return removed(entry?.name ?? item.entries[0]?.name ?? ref.name, entry === undefined ? fallbackMark(ref.name) : markOf(entry.color, entry.icon), entry?.id);
+                return removed(recipe?.name ?? item.entries[0]?.name ?? ref.name, recipe === undefined ? fallbackMark(ref.name) : recipeMark(recipe), recipe?.id);
             }
             case "vm": {
                 // The container goes and the disk stays, so installing the VM again brings the same Windows back.
@@ -468,6 +537,9 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
         if (steamAsks.delete(input.id)) {
             return;
         }
+        if (input.id.startsWith(STEAM_DOWNLOAD)) {
+            return refuse("Steam downloads it: pause it or take it out in Steam.");
+        }
         if (!jobs.hasId(input.id)) {
             return refuse("No job by that id is here.");
         }
@@ -482,18 +554,18 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
         reader.forget("list", "vm");
     };
 
-    const fix = async (input: AppFixInput, { caller }: PressedFix): Promise<AppFixStarted> => {
-        const start = (subject: FixSubject): Promise<AppFixStarted> => startFix({ api, io, desk }, subject, caller);
+    const fix = async (input: AppFixInput, { caller }: AppsCallContext): Promise<AppFixStarted> => {
+        const start = (subject: FixSubject): Promise<AppFixStarted> => startFix({ api, io, desk }, subject, { as: caller, ...askedOf(input) });
         if ("job" in input) {
             await jobs.refresh();
             const job = jobs.find(input.job.id) ?? refuse("No job by that id is here.");
-            const entry = entryForJob(job);
+            const recipe = catalog().ofJob(job);
             const subject: FixSubject = {
-                what: `The install of ${entry === undefined ? `"${job.name}"` : `the Windows app "${entry.name}"`} (prefix "${job.name}"${entry === undefined ? "" : `, catalog entry ${entry.id}`})`,
+                what: `The install of ${recipe === undefined ? `"${job.name}"` : `the Windows app "${recipe.name}"`} (prefix "${job.name}"${recipe === undefined ? "" : `, app recipe ${recipe.id}`})`,
                 name: job.name,
-                title: `Fix ${entry?.name ?? job.name}`,
+                title: `Fix ${recipe?.name ?? job.name}`,
                 how: job.kind === "install" ? PREFIX_HOW : "Use the windows-apps CLIs in this workspace (winapp, games, winvm under the extension's bin/): diagnose with their doctors, then retry what the job ran.",
-                entry,
+                recipe,
                 job,
                 logTail: jobs.logTail(job.id),
                 last: (await reader.lastResults()).get(job.name),
@@ -505,16 +577,16 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
         switch (ref.kind) {
             case "app": {
                 const item = (await reader.listItems()).find((one) => one.name === ref.name) ?? refuse(`No Windows app "${ref.name}" is installed.`);
-                const entry = entryOfPrefix(item);
+                const recipe = catalog().ofPrefix(item);
                 const latest = (await jobs.refresh())
-                    .filter((job) => job.name === ref.name || (entry !== undefined && job.catalogId === entry.id))
+                    .filter((job) => job.name === ref.name || (recipe !== undefined && job.catalogId === recipe.id))
                     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
                 return start({
-                    what: `The Windows app "${entry?.name ?? item.entries[0]?.name ?? ref.name}" (prefix "${ref.name}"${entry === undefined ? "" : `, catalog entry ${entry.id}`})`,
+                    what: `The Windows app "${recipe?.name ?? item.entries[0]?.name ?? ref.name}" (prefix "${ref.name}"${recipe === undefined ? "" : `, app recipe ${recipe.id}`})`,
                     name: ref.name,
-                    title: `Fix ${entry?.name ?? ref.name}`,
+                    title: `Fix ${recipe?.name ?? ref.name}`,
                     how: PREFIX_HOW,
-                    entry,
+                    recipe,
                     job: latest,
                     logTail: latest === undefined ? undefined : jobs.logTail(latest.id),
                     last: last.get(ref.name),
@@ -526,17 +598,17 @@ export const createAppsSource = (deps: AppsSourceDeps) => {
                     name: "steam",
                     title: "Fix Steam",
                     how: "Use `games doctor`, then `games steam` to open it; Steam's own logs are under .intentic/local/windows-apps/steam.",
-                    entry: entryById("steam"),
+                    recipe: catalog().byId("steam"),
                 });
             case "steam-game": {
                 const game = (await reader.steam()).games.find((one) => one.appId === ref.appId);
-                const entry = entries().find((one) => one.steamAppId === ref.appId);
+                const recipe = catalog().ofSteamApp(ref.appId);
                 return start({
-                    what: `The Steam game "${game?.name ?? entry?.name ?? ref.appId}" (app id ${ref.appId})`,
+                    what: `The Steam game "${game?.name ?? recipe?.name ?? ref.appId}" (app id ${ref.appId})`,
                     name: `steam-${ref.appId}`,
-                    title: `Fix ${game?.name ?? entry?.name ?? `Steam game ${ref.appId}`}`,
+                    title: `Fix ${game?.name ?? recipe?.name ?? `Steam game ${ref.appId}`}`,
                     how: `Use \`games doctor\` and \`games play ${ref.appId}\`; Proton's log for it goes where PROTON_LOG points, and protonfixes take effect through its umu id.`,
-                    entry,
+                    recipe,
                     last: last.get(`steam-${ref.appId}`),
                 });
             }

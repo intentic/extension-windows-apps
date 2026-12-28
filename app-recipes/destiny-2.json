@@ -1,0 +1,27 @@
+{
+    "id": "destiny-2",
+    "name": "Destiny 2",
+    "summary": "Bungie's live-service looter shooter; kernel anti-cheat.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/1085660",
+    "mark": {
+        "color": "#b9c4d0",
+        "dark": true
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 1085660,
+            "umu": "umu-1085660",
+            "needs": [
+                "gpu"
+            ],
+            "antiCheat": "kernel",
+            "protondb": {
+                "tier": "borked",
+                "reports": 161
+            }
+        }
+    }
+}

@@ -1,0 +1,25 @@
+{
+    "id": "red-dead-redemption-2",
+    "name": "Red Dead Redemption 2",
+    "summary": "Rockstar's western outlaw epic in open-world detail.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/1174180",
+    "mark": {
+        "color": "#a0522d"
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 1174180,
+            "umu": "umu-1174180",
+            "needs": [
+                "gpu"
+            ],
+            "protondb": {
+                "tier": "gold",
+                "reports": 1376
+            }
+        }
+    }
+}

@@ -3,11 +3,11 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AppsCallContext, ExtensionCaller, ProblemAttempt } from "@intentic/extension-api";
+import type { AppRecipe } from "@intentic/sandbox-contract/schemas/app-recipe";
 import { type AppPlaceInfo, AppSourceAnswerSchema } from "@intentic/sandbox-contract/schemas/native-apps";
 import { activateServer } from "./server.js";
 import type { AppsSource } from "./apps-source.js";
-import type { PressedFix } from "./fix.js";
-import { appsDir, catalogEntry, doctorExec, fakeDirs, jsonResult, makeApi, makeIo, writeCatalog, type ExecCall, type FakeApi, type FakeDirs, type ScriptedExec } from "./testkit.js";
+import { appRecipe, appsDir, doctorExec, fakeDirs, jsonResult, makeApi, makeIo, steamRecipe, writeRecipes, type ExecCall, type FakeApi, type FakeDirs, type ScriptedExec } from "./testkit.js";
 import type { BackendIO } from "./cli.js";
 
 // The app source end to end through what `api.apps.serve` was handed: the CLIs are the testkit's scripted
@@ -32,9 +32,11 @@ const rig = (
         doctors?: Parameters<typeof doctorExec>[1];
         list?: readonly unknown[];
         library?: { installed: boolean; games: unknown[] };
-        catalog?: readonly unknown[];
+        catalog?: readonly AppRecipe[];
         desktop?: { running: boolean; list?: { id: string; app: string; title: string; focused: boolean }[] };
         pid?: number;
+        playing?: BackendIO["runningGames"];
+        exit?: { says: string; code: number };
         extra?: ScriptedExec["answer"];
         attempt?: ProblemAttempt;
     } = {},
@@ -42,7 +44,7 @@ const rig = (
     const dirs = fakeDirs();
     const fake = makeApi({ dirs, desktop: options.desktop, attempt: options.attempt });
     if (options.catalog !== undefined) {
-        writeCatalog(dirs, options.catalog);
+        writeRecipes(dirs, options.catalog);
     }
     const base = doctorExec(dirs, options.doctors);
     const answer: ScriptedExec["answer"] = (cli, args) => {
@@ -54,7 +56,7 @@ const rig = (
         }
         return options.extra?.(cli, args) ?? base(cli, args);
     };
-    const { io, execCalls, spawnCalls } = makeIo({ answer }, { pid: options.pid ?? 1 });
+    const { io, execCalls, spawnCalls } = makeIo({ answer }, { pid: options.pid ?? 1, exit: options.exit, playing: options.playing });
     activateServer(fake.api, fake.context, io);
     const apps = fake.apps();
     if (apps === undefined) {
@@ -88,10 +90,10 @@ describe(`serving`, () => {
 });
 
 describe(`state`, () => {
-    it(`answers each catalog entry as a listing with its fit in the sandbox, and nothing for a computer alone`, async () => {
-        const { apps } = rig({ catalog: [catalogEntry(), catalogEntry({ id: `blocked`, name: `Blocked`, kind: `game`, tier: `proton` })] });
+    it(`answers each recipe as a listing with its fit in the sandbox, and nothing for a computer alone`, async () => {
+        const { apps } = rig({ catalog: [appRecipe(), appRecipe({ id: `blocked`, name: `Blocked`, kind: `game`, windows: { runs: `proton` } })] });
         const answer = await apps.state([SANDBOX]);
-        expect(answer.listings.map((listing) => listing.id)).toEqual([`notepadpp`, `blocked`, `windows-vm`]);
+        expect(answer.listings.map((listing) => listing.id)).toEqual([`blocked`, `notepadpp`, `windows-vm`]);
         expect(answer.fits.find((fit) => fit.listing === `notepadpp`)).toMatchObject({ place: `sandbox`, source: `intentic.windows-apps`, verdict: `works`, how: `Windows build, in Wine` });
         expect(answer.fits.find((fit) => fit.listing === `blocked`)).toMatchObject({ verdict: `blocked`, lift: { kind: `capability`, what: `gpu` } });
 
@@ -100,7 +102,7 @@ describe(`state`, () => {
     });
 
     it(`asks for the image layer, with what it adds, where Wine is missing`, async () => {
-        const { apps } = rig({ catalog: [catalogEntry()], doctors: { winapp: { wine: null, layer: false } } });
+        const { apps } = rig({ catalog: [appRecipe()], doctors: { winapp: { wine: null, layer: false } } });
         const fit = (await apps.state([SANDBOX])).fits.find((one) => one.listing === `notepadpp`);
         expect(fit?.verdict).toBe(`blocked`);
         expect(fit?.lift).toEqual({ kind: `environment`, adds: expect.stringContaining(`2.5 GB`) as unknown });
@@ -108,7 +110,7 @@ describe(`state`, () => {
 
     it(`lists the prefixes, Steam, its games and the VM as installed apps`, async () => {
         const { apps } = rig({
-            catalog: [catalogEntry(), catalogEntry({ id: `steam`, name: `Steam`, kind: `store`, tier: `steam`, color: `#1b2838` })],
+            catalog: [appRecipe(), steamRecipe()],
             list: [demoApp],
             library: { installed: true, games: [{ appId: 620, name: `Portal 2`, installDir: `Portal 2`, sizeBytes: 12_000_000_000, state: `installed` }] },
             doctors: { winvm: { vms: [{ name: `windows`, state: `stopped`, gpu: true }] } },
@@ -121,9 +123,9 @@ describe(`state`, () => {
         expect(installed[3]).toMatchObject({ listing: `windows-vm`, running: false, removable: true });
     });
 
-    it(`takes a prefix installed from a file by hand as the catalog entry its name is, and keeps a stranger's own name`, async () => {
+    it(`takes a prefix installed from a file by hand as the app its name is, and keeps a stranger's own name`, async () => {
         const { apps } = rig({
-            catalog: [catalogEntry()],
+            catalog: [appRecipe()],
             list: [
                 { ...demoApp, name: `notepadpp`, prefix: `/p/notepadpp`, catalogId: undefined },
                 { ...demoApp, name: `tool`, prefix: `/p/tool`, catalogId: undefined, entries: [{ ...demoApp.entries[0], name: `Odd Tool` }] },
@@ -145,27 +147,41 @@ describe(`state`, () => {
         const [app] = (await apps.state([SANDBOX])).installed;
         expect(app?.problem).toBe(`It quit with exit code 3 the last time it was opened.`);
     });
+
+    // The daemon asks while a job runs and stops once none does, so the answer that says a job is done is the last.
+    it(`shows Steam as installed in the same answer that says its install is done`, async () => {
+        const library = { installed: false, games: [] };
+        const { apps, dirs } = rig({ catalog: [steamRecipe()], library });
+        const job = await apps.install({ listing: `steam`, place: `sandbox`, source: `intentic.windows-apps`, build: `linux` });
+        expect((await apps.state([SANDBOX])).installed).toEqual([]);
+        library.installed = true;
+        const at = new Date().toISOString();
+        writeFileSync(join(dirs.stateDir, `jobs`, `${job.id}.json`), JSON.stringify({ pid: 1, name: `steam`, phase: `done`, interactive: false, startedAt: at, updatedAt: at, exitCode: 0 }));
+        const answer = await apps.state([SANDBOX]);
+        expect(answer.jobs).toMatchObject([{ id: job.id, phase: `done` }]);
+        expect(answer.installed.map((app) => app.key)).toEqual([KEY(`steam`)]);
+    });
 });
 
 // The whole state answer, as the daemon parses it.
 describe(`state, against the core's own schema`, () => {
     it(`parses with AppSourceAnswerSchema, installed apps and jobs included`, async () => {
         const { apps } = rig({
-            catalog: [catalogEntry(), catalogEntry({ id: `steam`, name: `Steam`, kind: `store`, tier: `steam`, install: undefined })],
+            catalog: [appRecipe(), steamRecipe()],
             list: [demoApp],
             library: { installed: true, games: [{ appId: 620, name: `Portal 2`, installDir: `Portal 2`, sizeBytes: 1, state: `updating` }] },
             doctors: { winvm: { vms: [{ name: `windows`, state: `running`, gpu: true }] } },
         });
         await apps.install({ listing: `notepadpp`, place: `sandbox`, source: `intentic.windows-apps`, build: `windows` });
         const answer = await apps.state([SANDBOX]);
-        expect(answer.jobs).toHaveLength(1);
+        expect(answer.jobs).toHaveLength(2);
         expect(() => AppSourceAnswerSchema.parse(answer)).not.toThrow();
     });
 });
 
 describe(`install`, () => {
-    it(`installs a catalog entry through winapp get, and refuses an unknown listing or another place`, async () => {
-        const { apps, spawnCalls } = rig({ catalog: [catalogEntry()] });
+    it(`installs an app of the catalog through winapp get, and refuses an unknown listing or another place`, async () => {
+        const { apps, spawnCalls } = rig({ catalog: [appRecipe()] });
         await expect(apps.install({ listing: `nope`, place: `sandbox`, source: `intentic.windows-apps`, build: `windows` })).rejects.toThrow(/not in the Windows apps catalog/);
         await expect(apps.install({ listing: `notepadpp`, place: `device:rog`, source: `intentic.windows-apps`, build: `windows` })).rejects.toThrow(/sandbox only/);
         const job = await apps.install({ listing: `notepadpp`, place: `sandbox`, source: `intentic.windows-apps`, build: `windows` });
@@ -174,13 +190,13 @@ describe(`install`, () => {
     });
 
     it(`refuses what is blocked here, in the note's words`, async () => {
-        const { apps, spawnCalls } = rig({ catalog: [catalogEntry({ kind: `game`, tier: `proton` })] });
+        const { apps, spawnCalls } = rig({ catalog: [appRecipe({ kind: `game`, windows: { runs: `proton` } })] });
         await expect(apps.install({ listing: `notepadpp`, place: `sandbox`, source: `intentic.windows-apps`, build: `windows` })).rejects.toThrow(`Games need a GPU`);
         expect(spawnCalls).toEqual([]);
     });
 
     it(`installs Steam as a games job, and makes the Windows VM with winvm create`, async () => {
-        const { apps, spawnCalls } = rig({ catalog: [catalogEntry({ id: `steam`, name: `Steam`, kind: `store`, tier: `steam` })], doctors: { winvm: { ready: { gpu: false, noGpu: true } } } });
+        const { apps, spawnCalls } = rig({ catalog: [steamRecipe()], doctors: { winvm: { ready: { gpu: false, noGpu: true } } } });
         const steam = await apps.install({ listing: `steam`, place: `sandbox`, source: `intentic.windows-apps`, build: `linux` });
         expect(steam).toMatchObject({ key: KEY(`steam`), listing: `steam` });
         expect(spawnCalls.at(-1)?.args.slice(1, 3)).toEqual([`steam`, `--install-only`]);
@@ -191,7 +207,7 @@ describe(`install`, () => {
     });
 
     it(`hands a catalog game to Steam's install dialog and follows it in Steam's library`, async () => {
-        const game = catalogEntry({ id: `portal-2`, name: `Portal 2`, kind: `game`, tier: `steam`, steamAppId: 620, requires: { gpu: true } });
+        const game = appRecipe({ id: `portal-2`, name: `Portal 2`, kind: `game`, windows: { runs: `steam`, steamApp: 620, needs: [`gpu`] } });
         const { apps, spawnCalls } = rig({ catalog: [game], library: { installed: true, games: [] }, doctors: { games: { gpuRun: { available: true, detail: `gpu` } } } });
         const job = await apps.install({ listing: `portal-2`, place: `sandbox`, source: `intentic.windows-apps`, build: `windows` });
         expect(job).toMatchObject({ phase: `waiting`, key: KEY(`steam:620`), detail: `Choose Install in Steam's window` });
@@ -247,7 +263,7 @@ describe(`jobs`, () => {
     it(`maps the CLI's phases, and names the installer's window while it waits for a click`, async () => {
         const dead = spawnSync(process.execPath, [`-e`, `0`]).pid ?? 1;
         const { apps, dirs } = rig({
-            catalog: [catalogEntry()],
+            catalog: [appRecipe()],
             pid: process.pid,
             desktop: { running: true, list: [{ id: `0x42`, app: `setup.exe`, title: `Setup`, focused: true }] },
         });
@@ -270,7 +286,7 @@ describe(`jobs`, () => {
     it(`cancels a running job, dismisses an ended one, and refuses ids it never had`, async () => {
         // A dead pid: the fake spawn's pid lands in the job meta, and cancel must not signal it.
         const dead = spawnSync(process.execPath, [`-e`, `0`]).pid ?? 1;
-        const { apps, execCalls, dirs } = rig({ catalog: [catalogEntry()], pid: dead });
+        const { apps, execCalls, dirs } = rig({ catalog: [appRecipe()], pid: dead });
         await expect(apps.cancel({ id: `nope`, source: `intentic.windows-apps` })).rejects.toThrow(/No job/);
 
         const running = await apps.install({ listing: `notepadpp`, place: `sandbox`, source: `intentic.windows-apps`, build: `windows` });
@@ -354,6 +370,14 @@ describe(`open`, () => {
         await expect(desktopOnly.apps.open({ key: KEY(`app:demo`), where: `screen` }, CTX)).rejects.toThrow(/may not draw on your screen/);
     });
 
+    it(`says why a program that ended with an error as it opened on the owner's screen is not there, and lets one leave cleanly`, async () => {
+        const doctors = { winapp: { screen: { available: true, gpu: true } } };
+        const died = rig({ library: { installed: true, games: [] }, doctors, exit: { says: `starting\ngames: Steam will not start\n`, code: 69 } });
+        await expect(died.apps.open({ key: KEY(`steam`) }, CTX)).rejects.toThrow(`It closed as it opened: Steam will not start`);
+        const handedOver = rig({ list: [demoApp], doctors, exit: { says: ``, code: 0 } });
+        await expect(handedOver.apps.open({ key: KEY(`app:demo`) }, CTX)).resolves.toEqual({ opens: `screen` });
+    });
+
     it(`plays a Steam game with games play where a GPU draws, and refuses one without`, async () => {
         const library = { installed: true, games: [{ appId: 620, name: `Portal 2`, installDir: `Portal 2`, sizeBytes: 1, state: `installed` }] };
         const noGpu = rig({ library });
@@ -379,7 +403,7 @@ describe(`open`, () => {
 
 describe(`remove`, () => {
     it(`removes a prefix with winapp remove --yes and answers the removal done`, async () => {
-        const { apps, execCalls } = rig({ catalog: [catalogEntry()], list: [demoApp] });
+        const { apps, execCalls } = rig({ catalog: [appRecipe()], list: [demoApp] });
         const job = await apps.remove({ key: KEY(`app:demo`) });
         expect(job).toMatchObject({ op: `remove`, phase: `done`, key: KEY(`app:demo`), name: `Notepad++` });
         expect(execCalls.some((call) => call.args[1] === `remove` && call.args.includes(`demo`) && call.args.includes(`--yes`))).toBe(true);
@@ -398,7 +422,7 @@ describe(`fix`, () => {
         const { apps, fake } = rig({ list: [demoApp] });
         // SAFETY: a caller is passed on as it came; nothing here reads it.
         const caller = { kind: `person`, assertion: `guest-pressed` } as unknown as ExtensionCaller;
-        const pressed: PressedFix = { ...CTX, caller };
+        const pressed: AppsCallContext = { ...CTX, caller };
         const answer = await apps.fix({ key: KEY(`app:demo`) }, pressed);
         expect(answer.conversation).toMatch(/^windows-apps-fix-demo-/u);
         expect(fake.fixes).toMatchObject([{ job: `windows-apps-fix`, press: { as: caller }, problem: { title: `Fix demo` } }]);
@@ -413,6 +437,14 @@ describe(`fix`, () => {
         expect(fake.fixes[2]?.problem.id).not.toBe(first?.problem.id);
     });
 
+    it(`runs on the model and at the time the button asked for`, async () => {
+        const { apps, fake } = rig({ list: [demoApp] });
+        const pick = { agent: `codex`, model: `gpt-5` };
+        const asked = { key: KEY(`app:demo`), pick, sendAt: 1_800_000_000_000, sendAtReopen: true };
+        await apps.fix(asked, CTX);
+        expect(fake.fixes[0]?.press).toMatchObject({ pick, sendAt: 1_800_000_000_000, sendAtReopen: true });
+    });
+
     it(`opens the agent already on it, and says why none was started`, async () => {
         const busy = rig({ list: [demoApp], attempt: { kind: `busy`, conversationId: `on-it`, reason: `Agent working` } });
         expect(await busy.apps.fix({ key: KEY(`app:demo`) }, CTX)).toEqual({ conversation: `on-it` });
@@ -422,7 +454,7 @@ describe(`fix`, () => {
 
     it(`starts on a failed job with its error and log, and refuses what is not here`, async () => {
         const dead = spawnSync(process.execPath, [`-e`, `0`]).pid ?? 1;
-        const { apps, fake, dirs } = rig({ catalog: [catalogEntry()], pid: dead });
+        const { apps, fake, dirs } = rig({ catalog: [appRecipe()], pid: dead });
         await expect(apps.fix({ key: KEY(`app:ghost`) }, CTX)).rejects.toThrow(/No Windows app/);
         await expect(apps.fix({ job: { id: `nope`, source: `intentic.windows-apps` } }, CTX)).rejects.toThrow(/No job/);
         const job = await apps.install({ listing: `notepadpp`, place: `sandbox`, source: `intentic.windows-apps`, build: `windows` });
@@ -441,7 +473,7 @@ describe(`fix`, () => {
 describe(`the work hold`, () => {
     it(`holds the sandbox awake while a job runs and lets go once it ends`, async () => {
         const dead = spawnSync(process.execPath, [`-e`, `0`]).pid ?? 1;
-        const { apps, fake, dirs } = rig({ catalog: [catalogEntry()], pid: dead });
+        const { apps, fake, dirs } = rig({ catalog: [appRecipe()], pid: dead });
         const job = await apps.install({ listing: `notepadpp`, place: `sandbox`, source: `intentic.windows-apps`, build: `windows` });
         expect(fake.holds.map((hold) => hold.disposed)).toEqual([false]);
         writeFileSync(
@@ -453,11 +485,56 @@ describe(`the work hold`, () => {
     });
 });
 
+describe(`a Steam game`, () => {
+    const wukong = { appId: 3132990, name: `Black Myth: Wukong Benchmark Tool`, installDir: `b1`, sizeBytes: 8, state: `installed` };
+
+    // (2026-12-28) An update restarted the sandbox two minutes into this game: nothing said that somebody was playing.
+    it(`holds the sandbox by its name while it runs, also one started in Steam's own window, and shows as running`, async () => {
+        vi.useFakeTimers();
+        try {
+            let playing: readonly { appId?: number; program?: string }[] = [];
+            const { apps, fake } = rig({ library: { installed: true, games: [wukong] }, playing: async () => playing });
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(fake.holds).toEqual([]);
+            playing = [{ appId: 3132990 }];
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(fake.holds).toEqual([{ label: `Black Myth: Wukong Benchmark Tool`, disposed: false }]);
+            expect((await apps.state([SANDBOX])).installed.find((app) => app.key === KEY(`steam:3132990`))).toMatchObject({ running: true });
+            // The same game still running is the same hold.
+            await vi.advanceTimersByTimeAsync(40_000);
+            expect(fake.holds).toHaveLength(1);
+            playing = [{ program: `Setup.exe` }];
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(fake.holds.map((hold) => [hold.label, hold.disposed])).toEqual([[`Black Myth: Wukong Benchmark Tool`, true], [`Setup.exe`, false]]);
+            playing = [];
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(fake.holds.every((hold) => hold.disposed)).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it(`is a download while Steam fetches it, with nothing wrong, and Steam is where that is stopped`, async () => {
+        const { apps } = rig({ library: { installed: true, games: [{ ...wukong, state: `updating` }] } });
+        const answer = await apps.state([SANDBOX]);
+        expect(answer.jobs).toMatchObject([{ id: `steam-download-3132990`, phase: `download`, key: KEY(`steam:3132990`), name: `Black Myth: Wukong Benchmark Tool` }]);
+        expect(answer.installed.find((app) => app.key === KEY(`steam:3132990`))).not.toHaveProperty(`problem`);
+        await expect(apps.cancel({ id: `steam-download-3132990`, source: `intentic.windows-apps` })).rejects.toThrow(/in Steam/);
+    });
+});
+
 describe(`an empty or unreadable catalog`, () => {
     it(`still answers what is installed`, async () => {
         const { apps } = rig({ list: [demoApp] });
         const answer = await apps.state([SANDBOX]);
         expect(answer.listings.map((listing) => listing.id)).toEqual([`windows-vm`]);
         expect(answer.installed.map((app) => app.key)).toEqual([KEY(`app:demo`)]);
+    });
+
+    it(`leaves out a recipe that does not read, and offers the rest`, async () => {
+        const { apps, dirs } = rig({ catalog: [appRecipe()] });
+        writeFileSync(join(dirs.extensionDir, `app-recipes`, `half.json`), `{ "id": "half", `);
+        writeFileSync(join(dirs.extensionDir, `app-recipes`, `odd.json`), JSON.stringify({ ...appRecipe({ id: `odd` }), builds: {} }));
+        expect((await apps.state([SANDBOX])).listings.map((listing) => listing.id)).toEqual([`notepadpp`, `windows-vm`]);
     });
 });

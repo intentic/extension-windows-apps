@@ -1,0 +1,28 @@
+{
+    "id": "pubg",
+    "name": "PUBG: Battlegrounds",
+    "summary": "Battle-royale shooter; BattlEye anti-cheat blocks Proton.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/578080",
+    "mark": {
+        "slug": "pubg",
+        "color": "#f7b500",
+        "dark": true
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 578080,
+            "umu": "umu-578080",
+            "needs": [
+                "gpu"
+            ],
+            "antiCheat": "kernel",
+            "protondb": {
+                "tier": "borked",
+                "reports": 128
+            }
+        }
+    }
+}

@@ -22,18 +22,18 @@ jobs:
       - name: Refresh catalog pins and community facts
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/catalog-import.mjs
+        run: node scripts/refresh-recipes.mjs
 
       - name: Open or update the catalog PR
         uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7.0.11
         with:
-          add-paths: catalog/catalog.json
+          add-paths: app-recipes
           branch: catalog/import
           commit-message: "chore(catalog): refresh pins and community facts"
           title: "chore(catalog): nightly pin and ProtonDB refresh"
           body: |
-            Automated refresh of `catalog/catalog.json` by `scripts/catalog-import.mjs`.
+            Automated refresh of `app-recipes/` by `scripts/refresh-recipes.mjs`.
 
-            Entries whose installer pin changed need a hand re-test before merging — the import
-            report in the workflow log lists them; their recorded verdicts are unchanged.
+            Apps whose installer pin changed need a hand re-test before merging — the refresh
+            report in the workflow log lists them; their recorded runs are unchanged.
           labels: catalog

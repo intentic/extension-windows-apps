@@ -1,7 +1,7 @@
-import type { CatalogEntry, HostClass, Job, LastResult, LocalVerdict, SteamGame, WinappListItem, WinvmDoctor, Where } from "../contract.js";
-import { needsGpu } from "../verdict.js";
+import type { AppRecipe } from "@intentic/sandbox-contract/schemas/app-recipe";
+import type { HostClass, Job, LastResult, LocalVerdict, SteamGame, WinappListItem, WinvmDoctor, Where } from "../contract.js";
+import { checkOn, needsGpu, windowsOf } from "../verdict.js";
 import {
-    type AppCategory,
     type AppFact,
     type AppFit,
     type AppJob,
@@ -17,8 +17,8 @@ import {
 // This source's id: the extension's `publisher.name`.
 export const SOURCE = "intentic.windows-apps";
 
-// What this source answers the core Apps view, worked out from the catalog, the CLIs' answers and the jobs, with no I/O:
-// each catalog entry as a listing and its fit in the sandbox, each prefix, Steam, Steam's games and the VM as an
+// What this source answers the core Apps view, worked out from the app recipes, the CLIs' answers and the jobs, with no I/O:
+// each recipe as a listing and its fit in the sandbox, each prefix, Steam, Steam's games and the VM as an
 // installed app, and each job in the core's phases. apps-source.ts gathers the inputs and calls these.
 
 // --- Keys: `intentic.windows-apps:<kind>:<id>`, stable for as long as the thing stays installed ---
@@ -72,20 +72,6 @@ export const parseKey = (key: string): AppKeyRef | undefined => {
 
 const LISTING_ID = /^[a-z0-9][a-z0-9.+-]{0,63}$/;
 
-// The catalog's shelves as the Apps view's categories. Internet is mostly tools here (WinSCP, PuTTY); an entry whose
-// shelf differs says so with `shelf` (Discord: chat).
-const CATEGORY: Readonly<Record<string, AppCategory>> = {
-    Stores: "games",
-    Games: "games",
-    Development: "tools",
-    Utilities: "tools",
-    Internet: "tools",
-    Media: "media",
-    Office: "office",
-};
-
-export const categoryOf = (entry: Pick<CatalogEntry, "category" | "shelf">): AppCategory => entry.shelf ?? CATEGORY[entry.category] ?? "other";
-
 // Whether white reads badly on this colour (WCAG relative luminance above 0.45): the mark is then drawn dark.
 export const lightColor = (hex: string): boolean => {
     const channel = (at: number): number => {
@@ -101,25 +87,27 @@ export const markOf = (color: string, slug?: string | undefined): AppMark => ({
     ...(lightColor(color) ? { dark: true } : {}),
 });
 
-export const entryMark = (entry: Pick<CatalogEntry, "color" | "icon">): AppMark => markOf(entry.color, entry.icon);
+// A recipe says its own `dark`. A picture beside it is not read here: every app has a slug, or draws its first letter.
+export const recipeMark = ({ mark: { image: _image, ...mark } }: Pick<AppRecipe, "mark">): AppMark => mark;
 
-// Steam's own client is Valve's Linux one (games steam fetches its bootstrap); everything else here is a Windows build.
-export const isSteamClient = (entry: Pick<CatalogEntry, "tier" | "steamAppId">): boolean => entry.tier === "steam" && entry.steamAppId === undefined;
+// Steam itself: in a sandbox Valve's own Linux client (games steam fetches its bootstrap), where everything else here is a
+// Windows build.
+const STEAM = "steam";
+export const isSteamClient = (recipe: Pick<AppRecipe, "id">): boolean => recipe.id === STEAM;
 
-// A catalog entry as a listing, or undefined for an id the core's listing ids cannot carry.
-export const listingOf = (entry: CatalogEntry): AppListing | undefined => {
-    if (!LISTING_ID.test(entry.id)) {
-        return undefined;
-    }
+export const listingOf = (recipe: AppRecipe): AppListing => {
+    const { id, name, summary, category, publisher, homepage } = recipe;
+    const winget = windowsOf(recipe).winget;
     return {
-        id: entry.id,
-        name: entry.name,
-        summary: entry.summary,
-        category: categoryOf(entry),
-        ...(entry.homepage?.startsWith("https://") === true ? { homepage: entry.homepage } : {}),
-        mark: entryMark(entry),
-        builds: [isSteamClient(entry) ? "linux" : "windows"],
-        packages: entry.winget === undefined ? {} : { winget: entry.winget },
+        id,
+        name,
+        summary,
+        category,
+        ...(publisher === undefined ? {} : { publisher }),
+        ...(homepage === undefined ? {} : { homepage }),
+        mark: recipeMark(recipe),
+        builds: [isSteamClient(recipe) ? "linux" : "windows"],
+        packages: winget === undefined ? {} : { winget },
     };
 };
 
@@ -136,8 +124,11 @@ export const liftOf = (fix: LocalVerdict["fix"]): AppLift | undefined => {
 };
 
 // How it would run here, as the place's row says it.
-export const howOf = (entry: Pick<CatalogEntry, "tier" | "steamAppId">): string => {
-    switch (entry.tier) {
+export const howOf = (recipe: AppRecipe): string => {
+    if (isSteamClient(recipe)) {
+        return "Linux build, Valve's own; games in Proton";
+    }
+    switch (windowsOf(recipe).runs) {
         case "wine":
             return "Windows build, in Wine";
         case "proton":
@@ -145,39 +136,43 @@ export const howOf = (entry: Pick<CatalogEntry, "tier" | "steamAppId">): string 
         case "vm":
             return "Windows build, in the Windows VM";
         case "steam":
-            return entry.steamAppId === undefined ? "Linux build, Valve's own; games in Proton" : "Windows build, from Steam, in Proton";
+            return "Windows build, from Steam, in Proton";
+        case undefined:
+            return "Windows build";
     }
 };
 
 const gigabytes = (mb: number): string => `${Math.max(0.1, Math.round(mb / 102.4) / 10)} GB`;
 
-// The block or the issue in one sentence; for an untested one, what others saw (sandboxes that share their results, else
+// The block or the issue in one sentence, as its run noted it; for an untested one, what others saw (sandboxes that share their results, else
 // ProtonDB's tier); absent when it works, or nobody has said anything.
-export const noteOf = (entry: CatalogEntry, local: LocalVerdict, shared?: { readonly works: number; readonly total: number } | undefined): string | undefined => {
+export const noteOf = (recipe: AppRecipe, local: LocalVerdict, shared?: { readonly works: number; readonly total: number } | undefined): string | undefined => {
     switch (local.reason) {
         case "anti-cheat":
             return "Its kernel-level anti-cheat runs neither in Proton nor in a VM, only on real Windows.";
         case "no-wine":
             return "This sandbox does not have Wine yet.";
         case "needs-gpu":
-            return `${entry.kind === "game" ? "Games need" : "It needs"} a GPU, and this sandbox has none.`;
+            return `${recipe.kind === "game" ? "Games need" : "It needs"} a GPU, and this sandbox has none.`;
         case "needs-kvm":
             return "The Windows VM needs KVM, and this sandbox cannot run virtual machines.";
         case "d3d12":
             return "It needs Direct3D 12, which runs only on your screen with a GPU.";
         case "disk":
-            return `Not enough free space: it needs about ${gigabytes((entry.install?.sizeMB ?? 0) * 3)} while it installs.`;
+            return `Not enough free space: it needs about ${gigabytes((windowsOf(recipe).installer?.sizeMB ?? 0) * 3)} while it installs.`;
         case "broken":
-            return entry.note ?? "It did not work when it was tried on this kind of sandbox.";
+            return checkOn(recipe, local.host)?.note ?? "It did not work when it was tried on this kind of sandbox.";
+        case "idle-card":
+            return "It would draw on the processor's own graphics, slowly: this computer's graphics card is not lent to this sandbox. Turn on GPU under its Docker capability first.";
         case "issues":
-            return entry.note;
+            return checkOn(recipe, local.host)?.note;
         case "works":
             return undefined;
         case "untested": {
             if (shared !== undefined && shared.total > 0) {
                 return `Not tried on this kind of sandbox yet. It worked on ${shared.works} of the ${shared.total} sandboxes that shared how it went.`;
             }
-            const protondb = entry.community?.protondb;
+            const { protondb } = windowsOf(recipe);
             return protondb === undefined || protondb.reports === 0
                 ? undefined
                 : `Not tried on this kind of sandbox yet. ProtonDB rates it ${protondb.tier} from ${protondb.reports} reports.`;
@@ -185,75 +180,64 @@ export const noteOf = (entry: CatalogEntry, local: LocalVerdict, shared?: { read
     }
 };
 
-// The host classes an entry can meet, each named as the place a person knows: an app never draws through gpu-run, and a
+// The host classes an app can meet, each named as the place a person knows: an app never draws through gpu-run, and a
 // game never on the CPU.
 const CLASS_LABEL: Readonly<Record<HostClass, string>> = { cpu: "On the sandbox desktop", gpu: "On the desktop with a GPU", screen: "On your screen" };
 
 // The checked behaviours: how it ran on each host class it can meet, as tested, and whether its installer runs without
 // clicks.
-export const factsOf = (entry: CatalogEntry): AppFact[] => {
-    if (entry.tier === "vm") {
+export const factsOf = (recipe: AppRecipe): AppFact[] => {
+    const { runs, installer, checked = [] } = windowsOf(recipe);
+    if (runs === "vm") {
         return [];
     }
-    const classes: HostClass[] = needsGpu(entry) ? ["gpu", "screen"] : ["cpu", "screen"];
+    const classes: HostClass[] = needsGpu(recipe) ? ["gpu", "screen"] : ["cpu", "screen"];
     const facts: AppFact[] = classes.map((host) => {
-        const verdict = entry.verdicts[host];
-        switch (verdict) {
+        switch (checkOn(recipe, host)?.verdict) {
             case "works":
                 return { label: CLASS_LABEL[host], state: "works" };
             case "issues":
                 return { label: `${CLASS_LABEL[host]}, with issues`, state: "works" };
             case "broken":
                 return { label: CLASS_LABEL[host], state: "broken" };
-            case "untested":
+            case undefined:
                 return { label: CLASS_LABEL[host], state: "untested" };
         }
     });
-    if (entry.tier === "wine" && entry.install !== undefined) {
-        const ranUnattended = entry.tested.some((run) => run.verdict === "works" || run.verdict === "issues");
+    if (runs === "wine" && installer !== undefined) {
+        const ranUnattended = checked.some((run) => run.verdict !== "broken");
         facts.push({
             label: "Installs without clicks",
-            state: entry.install.silentArgs === undefined ? "broken" : ranUnattended ? "works" : "untested",
+            state: installer.silentArgs === undefined ? "broken" : ranUnattended ? "works" : "untested",
         });
     }
     return facts;
 };
 
-// "wine-11.0" as a person says it; a Proton build's name as it is.
-const runtimeName = (wine: string): string => {
-    const match = /^wine-(.+)$/.exec(wine);
-    return match === null ? wine : `Wine ${match[1]}`;
-};
-
-// The run that set the verdict: the latest one on the host class this sandbox is.
-export const checkedOf = (entry: CatalogEntry, host: HostClass): AppFit["checked"] => {
-    const latest = entry.tested.filter((run) => run.host === host).sort((a, b) => b.at.localeCompare(a.at))[0];
-    return latest === undefined ? undefined : { at: latest.at, on: runtimeName(latest.wine) };
-};
-
-export const fitOf = (entry: CatalogEntry, local: LocalVerdict, shared?: { readonly works: number; readonly total: number } | undefined): AppFit => {
-    const note = noteOf(entry, local, shared);
+export const fitOf = (recipe: AppRecipe, local: LocalVerdict, shared?: { readonly works: number; readonly total: number } | undefined): AppFit => {
+    const note = noteOf(recipe, local, shared);
     const lift = local.level === "blocked" ? liftOf(local.fix) : undefined;
-    const checked = checkedOf(entry, local.host);
-    const sizeMB = entry.install?.sizeMB;
+    // The run that set the verdict.
+    const check = checkOn(recipe, local.host);
+    const sizeMB = windowsOf(recipe).installer?.sizeMB;
     return {
-        listing: entry.id,
+        listing: recipe.id,
         place: SANDBOX,
         source: SOURCE,
-        build: isSteamClient(entry) ? "linux" : "windows",
-        how: howOf(entry),
+        build: isSteamClient(recipe) ? "linux" : "windows",
+        how: howOf(recipe),
         verdict: local.level,
         ...(note === undefined ? {} : { note: note.slice(0, 200) }),
         ...(lift === undefined ? {} : { lift }),
-        facts: factsOf(entry),
+        facts: factsOf(recipe),
         ...(sizeMB === undefined ? {} : { downloadBytes: Math.round(sizeMB * 1024 * 1024) }),
-        ...(checked === undefined ? {} : { checked }),
+        ...(check === undefined ? {} : { checked: { at: check.at, on: check.on } }),
         shots: [],
         recommended: true,
     };
 };
 
-// --- The Windows VM: a listing of its own, since the catalog names no VM entry and `winvm create` makes one ---
+// --- The Windows VM: a listing of its own, since no recipe is of one and `winvm create` makes one ---
 
 export const VM_LISTING = "windows-vm";
 export const VM_NAME = "windows";
@@ -321,17 +305,17 @@ export const fallbackMark = (name: string): AppMark => {
     return markOf(palette[hash % palette.length] ?? "#506A32");
 };
 
-// One Wine prefix as the dock's app: the catalog's name and mark when it came from the catalog.
-export const installedPrefix = (item: WinappListItem, entry: CatalogEntry | undefined, last: LastResult | undefined, where: Where): InstalledApp => {
+// One Wine prefix as the dock's app: its recipe's name and mark when it has one.
+export const installedPrefix = (item: WinappListItem, recipe: AppRecipe | undefined, last: LastResult | undefined, where: Where): InstalledApp => {
     const problem = item.entries.length === 0 && item.running === null ? "Its installer left nothing to open." : problemOf(last);
     return {
         key: keyOf({ kind: "app", name: item.name }),
         place: SANDBOX,
         source: SOURCE,
-        ...(entry === undefined || !LISTING_ID.test(entry.id) ? {} : { listing: entry.id }),
+        ...(recipe === undefined ? {} : { listing: recipe.id }),
         build: "windows",
-        name: entry?.name ?? item.entries[0]?.name ?? item.name,
-        mark: entry === undefined ? fallbackMark(item.name) : entryMark(entry),
+        name: recipe?.name ?? item.entries[0]?.name ?? item.name,
+        mark: recipe === undefined ? fallbackMark(item.name) : recipeMark(recipe),
         running: item.running !== null,
         opens: opensOf(item.running?.where ?? where),
         ...(item.sizeBytes === undefined ? {} : { sizeBytes: Math.round(item.sizeBytes) }),
@@ -343,31 +327,36 @@ export const installedPrefix = (item: WinappListItem, entry: CatalogEntry | unde
 const STEAM_COLOR = "#1b2838";
 
 // Steam itself: Valve's Linux client in the workspace. Not removable from here: its folder holds every game it installed.
-export const installedSteam = (entry: CatalogEntry | undefined, running: boolean, where: Where): InstalledApp => ({
-    key: keyOf({ kind: "steam" }),
-    place: SANDBOX,
-    source: SOURCE,
-    ...(entry === undefined ? {} : { listing: entry.id }),
-    build: "linux",
-    name: "Steam",
-    mark: entry === undefined ? markOf(STEAM_COLOR, "steam") : entryMark(entry),
-    running,
-    opens: opensOf(where),
-    removable: false,
-});
+export const installedSteam = (recipe: AppRecipe | undefined, running: boolean, last: LastResult | undefined, where: Where): InstalledApp => {
+    const problem = running ? undefined : problemOf(last);
+    return {
+        key: keyOf({ kind: "steam" }),
+        place: SANDBOX,
+        source: SOURCE,
+        ...(recipe === undefined ? {} : { listing: recipe.id }),
+        build: "linux",
+        name: "Steam",
+        mark: recipe === undefined ? markOf(STEAM_COLOR, "steam") : recipeMark(recipe),
+        running,
+        opens: opensOf(where),
+        ...(problem === undefined ? {} : { problem }),
+        removable: false,
+    };
+};
 
 // A game Steam installed, opened with `games play`. Uninstalled in Steam, which keeps its own library.
-export const installedSteamGame = (game: SteamGame, entry: CatalogEntry | undefined, last: LastResult | undefined, where: Where): InstalledApp => {
-    const problem = game.state === "updating" ? "Steam is still downloading or updating it." : problemOf(last);
+// While Steam still downloads it that is a job (apps-source.ts), nothing wrong with it.
+export const installedSteamGame = (game: SteamGame, recipe: AppRecipe | undefined, running: boolean, last: LastResult | undefined, where: Where): InstalledApp => {
+    const problem = running || game.state === "updating" ? undefined : problemOf(last);
     return {
         key: keyOf({ kind: "steam-game", appId: game.appId }),
         place: SANDBOX,
         source: SOURCE,
-        ...(entry === undefined ? {} : { listing: entry.id }),
+        ...(recipe === undefined ? {} : { listing: recipe.id }),
         build: "windows",
-        name: game.name || entry?.name || `Steam game ${game.appId}`,
-        mark: entry === undefined ? markOf(STEAM_COLOR) : entryMark(entry),
-        running: false,
+        name: game.name || recipe?.name || `Steam game ${game.appId}`,
+        mark: recipe === undefined ? markOf(STEAM_COLOR) : recipeMark(recipe),
+        running,
         opens: opensOf(where),
         sizeBytes: Math.round(game.sizeBytes),
         ...(problem === undefined ? {} : { problem }),
@@ -402,7 +391,7 @@ const jobTarget = (job: Job): { readonly key: string; readonly listing?: string 
         case "install":
             return { key: keyOf({ kind: "app", name: job.name }), listing: job.catalogId };
         case "steam":
-            return { key: keyOf({ kind: "steam" }), listing: "steam" };
+            return { key: keyOf({ kind: "steam" }), listing: STEAM };
         case "vm-create":
             return { key: keyOf({ kind: "vm", name: job.name }), listing: VM_LISTING };
     }
@@ -435,9 +424,9 @@ export const phaseOf = (job: Job, name: string): { readonly phase: AppJobPhase; 
 };
 
 // One job as the core's. `window` is the installer's desktop window, found by the caller, while it waits for a click.
-export const jobOf = (job: Job, entry: CatalogEntry | undefined, window?: string | undefined): AppJob => {
+export const jobOf = (job: Job, recipe: AppRecipe | undefined, window?: string | undefined): AppJob => {
     const target = jobTarget(job);
-    const name = entry?.name ?? (job.kind === "steam" ? "Steam" : job.kind === "vm-create" ? "Windows VM" : job.name);
+    const name = recipe?.name ?? (job.kind === "steam" ? "Steam" : job.kind === "vm-create" ? "Windows VM" : job.name);
     const { phase, detail } = phaseOf(job, name);
     const total = job.progress?.total;
     return {
@@ -448,7 +437,7 @@ export const jobOf = (job: Job, entry: CatalogEntry | undefined, window?: string
         ...(target.listing === undefined || !LISTING_ID.test(target.listing) ? {} : { listing: target.listing }),
         key: target.key,
         name,
-        mark: entry === undefined ? markOf(job.color) : entryMark(entry),
+        mark: recipe === undefined ? markOf(job.color) : recipeMark(recipe),
         phase,
         ...(phase === "download" && job.progress !== undefined
             ? { progress: { done: Math.max(0, job.progress.received), ...(total !== undefined && total > 0 ? { total } : {}) } }

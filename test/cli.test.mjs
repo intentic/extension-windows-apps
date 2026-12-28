@@ -17,6 +17,7 @@ import { crc32 } from "node:zlib";
    for programs (--json, status files, results.jsonl) is parsed with the extension's own schemas, src/contract.ts. */
 
 const schemas = await import(`../src/contract.ts`);
+const { AppRecipeSchema } = await import(`@intentic/sandbox-contract/schemas/app-recipe`);
 const { SEVEN_ZIP_LNK } = await import(`./fixtures.mjs`);
 
 const BIN = (name) => fileURLToPath(new URL(`../bin/${name}`, import.meta.url));
@@ -32,7 +33,7 @@ const stub = (dir, name, body = `exit 0`) => {
 
 // The host's own tools the CLIs and the stubs use, and nothing else from /usr/bin: a host with Wine, umu-launcher or
 // Docker installed (this extension's own image) must not answer for them.
-const SYSTEM_TOOLS = [`sh`, `cp`, `sleep`, `touch`, `true`, `cat`, `rm`, `mkdir`, `tar`, `gzip`, `unzip`, `bsdtar`, `7z`, `python3`];
+const SYSTEM_TOOLS = [`sh`, `env`, `cp`, `sleep`, `touch`, `true`, `cat`, `rm`, `mkdir`, `tar`, `gzip`, `unzip`, `bsdtar`, `7z`, `python3`];
 
 before(async () => {
     root = mkdtempSync(join(tmpdir(), `windows-apps-test-`));
@@ -46,17 +47,20 @@ before(async () => {
     stub(join(root, `screen-bin`), `on-screen`);
     stub(join(root, `x11-bin`), `xwayland-satellite`);
     stub(join(root, `x11-bin`), `Xwayland`);
+    // Games run as another user (lib/player.sh, tested on its own below): here the command runs as it is.
+    stub(root, `player`, `exec "$@"`);
+    stub(root, `bwrap`);
     stub(join(root, `gpu-bin`), `gpu-run`, `[ "$1" = --status ] && echo "GPU: AMD Radeon (test)"; exit 0`);
     // In every run (the answering one below comes first when a test asks for it): a host whose own Docker engine
     // answers must not make winvm think it has one.
     stub(join(root, `host-bin`), `docker`, `exit 1`);
     // Wine as a log of what it was asked. STUB_COPY names files to copy aside (as <file>.seen) while "running", so a
     // test sees the run file or the status file as they were then; STUB_WAIT_KILL keeps it running until wineserver -k.
-    // wineboot also logs the DLL overrides it ran with, which is how a new prefix leaves Mono and Gecko out.
+    // wineboot and an installer also log the DLL overrides they ran with, which is how Mono and Gecko are left out.
     const wineStub = [
         `echo "wine $*" >> "$WINDOWS_APPS_HOME/wine.log"`,
         `if [ "$1" = --version ]; then echo wine-11.0-test; exit 0; fi`,
-        `if [ "$1" = wineboot ]; then echo "wineboot WINEDLLOVERRIDES=$WINEDLLOVERRIDES" >> "$WINDOWS_APPS_HOME/wine.log"; fi`,
+        `case "$1" in wineboot) echo "wineboot WINEDLLOVERRIDES=$WINEDLLOVERRIDES" >> "$WINDOWS_APPS_HOME/wine.log" ;; *etup.exe) echo "installer WINEDLLOVERRIDES=$WINEDLLOVERRIDES" >> "$WINDOWS_APPS_HOME/wine.log"; echo "installer in $(pwd)" >> "$WINDOWS_APPS_HOME/wine.log" ;; esac`,
         `for f in $STUB_COPY; do cp "$f" "$f.seen" 2>/dev/null; done`,
         `if [ -n "$STUB_WAIT_KILL" ]; then i=0; while [ ! -f "$WINDOWS_APPS_HOME/killed" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; fi`,
         `exit \${STUB_EXIT:-0}`,
@@ -74,7 +78,8 @@ before(async () => {
         }
     }
     stub(join(root, `wine-bin`), `wineserver`, `echo "wineserver $* WINEPREFIX=$WINEPREFIX" >> "$WINDOWS_APPS_HOME/wine.log"\n[ "$1" = -k ] && touch "$WINDOWS_APPS_HOME/killed"\nexit 0`);
-    stub(join(root, `wine-bin`), `winetricks`, `echo "winetricks $* WINEPREFIX=$WINEPREFIX" >> "$WINDOWS_APPS_HOME/wine.log"\n[ "$1" = --version ] && echo "20260125 - test"\nexit 0`);
+    // The real one makes itself a folder before it reads its arguments, and leaves it.
+    stub(join(root, `wine-bin`), `winetricks`, `[ -z "$TMPDIR" ] || mkdir "$TMPDIR/winetricks.$$"\necho "winetricks $* WINEPREFIX=$WINEPREFIX" >> "$WINDOWS_APPS_HOME/wine.log"\n[ "$1" = --version ] && echo "20260125 - test"\nexit 0`);
     // A Docker engine whose VM container exists once created and whose dockur log says Windows is booting.
     stub(
         join(root, `docker-bin`),
@@ -148,7 +153,10 @@ const sandbox = (place) => {
         // A host with Wine Mono unpacked in /usr/share/wine/mono (this extension's own image) must not answer for it.
         WINDOWS_APPS_MONO_ROOTS: join(root, `no-mono-roots`),
         WINDOWS_APPS_KVM: join(root, `no-kvm`),
-        WINDOWS_APPS_CATALOG: join(root, `no-catalog.json`),
+        WINDOWS_APPS_PLAYER: join(root, `player`),
+        WINDOWS_APPS_BWRAP: join(root, `bwrap`),
+        WINDOWS_APPS_SYS_DRM: join(root, `no-drm`),
+        WINDOWS_APPS_CATALOG: join(root, `no-recipes`),
         // A display whose socket cannot be checked is taken as given, so the desktop path never depends on this host.
         DISPLAY: `testhost:7`,
         ...place.env,
@@ -238,31 +246,22 @@ const serve = async (files) => {
 const sha256 = (data) => createHash(`sha256`).update(data).digest(`hex`);
 
 /**
- * A catalog file holding entries completed to the contract's shape, and checked against it unless the test means to
- * hand the CLI a broken one. @param {string} dir @param {object[]} entries
+ * A folder of app recipes, each a Windows build completed to the core's shape and checked against it, unless the test means
+ * to hand the CLI a broken one. The test server speaks http, which the shape refuses, so that is what is checked as https.
+ * @param {string} dir @param {Record<string, object>} builds by app id
  */
-const catalog = (dir, entries, check = true) => {
-    const full = {
-        version: 1,
-        generatedAt: `2026-12-10T00:00:00.000Z`,
-        sources: [],
-        entries: entries.map((entry) => ({
-            name: `Test app`,
-            kind: `app`,
-            category: `Utilities`,
-            summary: `A test entry`,
-            color: `#336699`,
-            tier: `wine`,
-            verdicts: { cpu: `works`, gpu: `works`, screen: `works` },
-            ...entry,
-        })),
-    };
-    if (check) {
-        schemas.CatalogSchema.parse(full);
+const catalog = (dir, builds, check = true) => {
+    const folder = join(dir, `recipes`);
+    mkdirSync(folder, { recursive: true });
+    for (const [id, windows] of Object.entries(builds)) {
+        const recipe = { id, name: `Test app`, summary: `A test app`, category: `tools`, mark: { color: `#336699` }, builds: { windows: { runs: `wine`, ...windows } } };
+        const text = JSON.stringify(recipe);
+        if (check) {
+            AppRecipeSchema.parse(JSON.parse(text.replaceAll(`http://`, `https://`)));
+        }
+        writeFileSync(join(folder, `${id}.json`), text);
     }
-    const file = join(dir, `catalog.json`);
-    writeFileSync(file, JSON.stringify(full));
-    return file;
+    return folder;
 };
 
 /** A zip archive of uncompressed files, as unzip reads it. @param {Record<string, Buffer>} files */
@@ -455,7 +454,7 @@ test(`winapp doctor without wine exits 69 and says the layer is not there yet`, 
 
 test(`the doctors say whether /dev/ntsync is here, and which switch of the owner's hands it in`, () => {
     const missing = run(`winapp`, [`doctor`]);
-    assert.match(missing.out, /^ntsync\s+missing: Wine waits on Windows events and locks through wineserver, slower \(on Intentic OS, the owner's "Game controllers" switch/m);
+    assert.match(missing.out, /^ntsync\s+missing: Wine waits on Windows events and locks through wineserver, slower \(on Intentic OS, a sandbox allowed on the owner's screen/m);
     const device = join(root, `ntsync`);
     writeFileSync(device, ``);
     const here = run(`winapp`, [`doctor`], { env: { WINDOWS_APPS_NTSYNC: device } });
@@ -476,14 +475,82 @@ test(`games refuses a sandbox with no screen and no GPU, and says why`, () => {
 test(`games runs on the owner's screen when it draws on a GPU there, through umu-run with the game's id`, () => {
     const { code, out, err } = run(`games`, [`run`, program(), `--game-id`, `umu-1091500`, `--dry-run`], { screen: true, x11: true });
     assert.equal(code, 0, err);
-    assert.match(out, /GAMEID=umu-1091500 WINEPREFIX=\S+\/games\/prefixes\/umu-1091500 UMU_FOLDERS_PATH=\S+\/games\/umu XDG_CACHE_HOME=\S+\/games\/cache on-screen --x11 umu-run \S+game\.exe$/m);
+    // As the player, who gets the variables (on-screen's X server, still root, does not) and may write beside the game.
+    assert.match(out, /^on-screen --x11 sh \S+\/player --own \S+ env -u XDG_CONFIG_HOME -u XDG_DATA_HOME GAMEID=umu-1091500 WINEPREFIX=\S+\/games\/prefixes\/umu-1091500 UMU_FOLDERS_PATH=\S+\/games\/umu HOME=\S+\/games\/home XDG_CACHE_HOME=\S+\/games\/cache BWRAP=\S+\/bwrap umu-run \S+game\.exe$/m);
     assert.match(err, /anti-cheat/);
 });
 
-test(`games on the screen without xwayland-satellite asks Proton for Wayland`, () => {
-    const { code, out } = run(`games`, [`run`, program(), `--dry-run`], { screen: true });
-    assert.equal(code, 0);
-    assert.match(out, /PROTON_ENABLE_WAYLAND=1 on-screen umu-run /);
+test(`games on the screen without xwayland-satellite are refused, or go to the desktop's GPU`, () => {
+    const { code, err } = run(`games`, [`run`, program(), `--dry-run`], { screen: true });
+    assert.equal(code, 69);
+    assert.match(err, /cannot show on the owner's screen yet\. Updating the sandbox brings that/);
+    assert.match(run(`games`, [`run`, program(), `--dry-run`], { screen: true, gpuRun: true }).out, /gpu-run -- sh /);
+});
+
+/** A computer with two chips: Intel's, which its screen hangs on, and an NVIDIA card. @param {boolean} lent the card's driver came with it */
+const twoChips = (lent) => {
+    const dir = fresh();
+    for (const [node, vendor] of [[`renderD128`, `0x8086`], [`renderD129`, `0x10de`]]) {
+        mkdirSync(join(dir, `dri`), { recursive: true });
+        writeFileSync(join(dir, `dri`, node), ``);
+        mkdirSync(join(dir, `drm`, node, `device`), { recursive: true });
+        writeFileSync(join(dir, `drm`, node, `device`, `vendor`), `${vendor}\n`);
+    }
+    if (lent) {
+        writeFileSync(join(dir, `nvidiactl`), ``);
+    }
+    return { screen: true, x11: true, env: { WINDOWS_APPS_DRI_DIR: join(dir, `dri`), WINDOWS_APPS_SYS_DRM: join(dir, `drm`), WINDOWS_APPS_NVIDIA_CONTROL: join(dir, `nvidiactl`) } };
+};
+
+test(`games draw on a laptop's NVIDIA card when it is lent to the sandbox, and say so when it is not`, () => {
+    const lent = run(`games`, [`run`, program(), `--dry-run`], twoChips(true));
+    assert.match(lent.out, /__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __VK_LAYER_NV_optimus=NVIDIA_only BWRAP=/);
+    assert.match(run(`games`, [`doctor`], twoChips(true)).out, /NVIDIA card +\S+renderD129, which games draw on/);
+    const idle = run(`games`, [`run`, program(), `--dry-run`], twoChips(false));
+    assert.equal(idle.code, 0);
+    assert.doesNotMatch(idle.out, /__NV_PRIME_RENDER_OFFLOAD/);
+    assert.match(idle.err, /NVIDIA card is not lent to this sandbox/);
+    assert.equal(schemas.GamesDoctorSchema.parse(JSON.parse(run(`games`, [`doctor`, `--json`], twoChips(false)).out)).screen.idleCard, true);
+});
+
+test(`games and Steam refuse an image from before the layer that lets them start, and name the way out`, () => {
+    const place = { screen: true, x11: true, env: { WINDOWS_APPS_BWRAP: `/nowhere` } };
+    for (const args of [[`run`, program()], [`steam`]]) {
+        const { code, err } = run(`games`, args, { ...place, env: { ...place.env, WINDOWS_APPS_STEAM_BOOTSTRAP: `http://127.0.0.1:9/none 0` } });
+        assert.equal(code, 69, err);
+        assert.match(err, /owner's approval in Sandbox → Environment and a rebuild/);
+    }
+});
+
+/* player.sh, with stand-ins for the tools that need root */
+
+test(`player.sh drops root for the player, with a whole /proc, the display, the sound socket and the game's folder`, () => {
+    const dir = fresh();
+    const log = join(dir, `log`);
+    const say = `echo "$(basename "$0") $*" >> ${log}`;
+    stub(dir, `id`, `case "$*" in -u) echo 0;; *) echo 1600;; esac`);
+    stub(dir, `stat`, `echo 0`);
+    for (const name of [`mount`, `xhost`, `chown`, `chgrp`]) {
+        stub(dir, name, say);
+    }
+    // Both run what follows their own options.
+    stub(dir, `unshare`, `${say}\nwhile [ "\${1#-}" != "$1" ] || [ "$1" = private ]; do shift; done\nexec "$@"`);
+    stub(dir, `setpriv`, `${say}\nwhile [ "$1" != -- ]; do shift; done; shift\nexec "$@"`);
+    stub(dir, `dbus-run-session`, `shift; exec "$@"`);
+    const script = fileURLToPath(new URL(`../lib/player.sh`, import.meta.url));
+    const env = { PATH: `${dir}:/usr/bin:/bin`, DISPLAY: `:200`, PULSE_SERVER: `unix:/run/sound.sock`, WINDOWS_APPS_RUN_USER: join(dir, `run`) };
+    const got = spawnSync(`sh`, [script, `--own`, `/games/one`, `sh`, `-c`, `echo "$USER $XDG_RUNTIME_DIR $1"`, `sh`, `a b`], { env, encoding: `utf8` });
+    assert.match(got.stdout, /^player \S+\/run\/1600 a b$/m, got.stderr);
+    const said = readFileSync(log, `utf8`);
+    assert.match(said, /^unshare --mount --propagation private -- \/bin\/sh \S+player\.sh --own \/games\/one sh -c /m);
+    assert.match(said, /^mount -t proc proc \S+\/run\/1600\/proc$/m);
+    assert.match(said, /^mount --bind \/run\/sound\.sock \S+\/run\/1600\/pulse\/native$/m);
+    assert.match(said, /^mount --bind -o X-mount\.idmap=u:0:1600:1 g:0:1600:1 \/games\/one \/games\/one$/m);
+    assert.match(said, /^xhost \+SI:localuser:player$/m);
+    assert.match(said, /^setpriv --reuid=1600 --regid=1600 --groups=1600\S* --inh-caps=-all --bounding-set=-all --no-new-privs -- /m);
+    // Someone who is not root already is who the game runs as.
+    stub(dir, `id`, `echo 1000`);
+    assert.equal(spawnSync(`sh`, [script, `--own`, `/x`, `echo`, `plain`], { env, encoding: `utf8` }).stdout, `plain\n`);
 });
 
 test(`games will not draw on the CPU on the screen: no hardware Vulkan driver is a refusal`, () => {
@@ -496,7 +563,7 @@ test(`games goes to the desktop's GPU when the screen would draw on the CPU, and
     const place = { screen: true, x11: true, gpuRun: true, env: { WINDOWS_APPS_DRI_DIR: `/nowhere` } };
     const { code, out } = run(`games`, [`run`, program(), `--dry-run`], place);
     assert.equal(code, 0);
-    assert.match(out, /gpu-run -- umu-run /);
+    assert.match(out, /gpu-run -- sh \S+\/player .*umu-run /);
     const told = run(`games`, [`run`, program(), `--screen`, `--dry-run`], place);
     assert.equal(told.code, 69);
     assert.match(told.err, /would draw on the CPU: no GPU render node/);
@@ -516,7 +583,7 @@ test(`a Windows PC's screen is used only with the xwayland pack: Wine's Wayland 
 test(`games without a screen but with gpu-run's GPU runs on the sandbox desktop through gpu-run`, () => {
     const { code, out } = run(`games`, [`run`, program(), `--prefix`, `mygame`, `--dry-run`], { gpuRun: true });
     assert.equal(code, 0);
-    assert.match(out, /WINEPREFIX=\S+\/games\/prefixes\/mygame .*DISPLAY=testhost:7 gpu-run -- umu-run /);
+    assert.match(out, /DISPLAY=testhost:7 gpu-run -- sh \S+\/player .*WINEPREFIX=\S+\/games\/prefixes\/mygame .*umu-run /);
 });
 
 test(`games rejects a game id umu would not know`, () => {
@@ -528,7 +595,7 @@ test(`games rejects a game id umu would not know`, () => {
 test(`games steam on a screen without xwayland-satellite refuses before downloading anything`, () => {
     const { code, out, err } = run(`games`, [`steam`, `--dry-run`], { screen: true });
     assert.equal(code, 69);
-    assert.match(err, /X11 only/);
+    assert.match(err, /games and Steam open X11 windows/);
     assert.doesNotMatch(out, /would download/);
 });
 
@@ -536,7 +603,7 @@ test(`games steam fetches Valve's pinned bootstrap into the workspace and keeps 
     const { code, out, state } = run(`games`, [`steam`, `--dry-run`], { screen: true, x11: true });
     assert.equal(code, 0);
     assert.match(out, /would download https:\/\/repo\.steampowered\.com\/steam\/archive\/stable\/steam_[\d.]+\.tar\.gz \(sha256 [0-9a-f]{64}\)/);
-    assert.match(out, new RegExp(`HOME=${state}/steam/home .*on-screen --x11 ${state}/steam/launcher/steam-launcher/steam$`, `m`));
+    assert.match(out, new RegExp(`on-screen --x11 sh \\S+/player env .*HOME=${state}/steam/home .*${state}/steam/launcher/steam-launcher/steam$`, `m`));
     assert.equal(existsSync(join(state, `steam`)), false);
 });
 
@@ -658,6 +725,13 @@ test(`winapp doctor --json answers the contract's shape and exits 0 even without
     assert.equal(withWine.winetricks, `20260125`);
     assert.deepEqual(withWine.screen, { available: true, gpu: true });
     assert.equal(withWine.ntsync, true);
+});
+
+test(`winapp doctor leaves no folder of winetricks' behind, however often it is asked`, () => {
+    const TMPDIR = mkdtempSync(join(root, `tmp-`));
+    const { out } = run(`winapp`, [`doctor`, `--json`], { wine: true, env: { TMPDIR } });
+    assert.equal(JSON.parse(out).winetricks, `20260125`);
+    assert.deepEqual(readdirSync(TMPDIR), []);
 });
 
 test(`winapp list --json carries the catalog id, whether the app runs (stale run files cleaned), and sizes on request`, () => {
@@ -900,16 +974,16 @@ test(`winapp refuses the name "steam", which Steam's own run file uses`, () => {
 
 /* winapp get */
 
-test(`winapp get downloads the pinned installer, checks it, installs it with the entry's verbs and silent arguments`, async () => {
+test(`winapp get downloads the pinned installer, checks it, installs it with the recipe's verbs and silent arguments`, async () => {
     const installer = Buffer.from(`MZ fake NSIS installer`);
     const server = await serve({ "tool-1.2-setup.exe": installer });
     try {
         const state = fresh();
         const file = join(state, `status.json`);
-        const catalogFile = catalog(state, [
-            { id: `tool`, install: { url: server.url(`/redirect/tool-1.2-setup.exe`), sha256: sha256(installer), version: `1.2`, type: `exe`, silentArgs: [`/S`], tricks: [`corefonts`] } },
-        ]);
-        const got = await start(`winapp`, [`get`, `tool`, `--catalog`, catalogFile, `--status`, file, `--run-id`, `get-1`], { state, wine: true }).done;
+        const recipes = catalog(state, {
+            tool: { installer: { url: server.url(`/redirect/tool-1.2-setup.exe`), sha256: sha256(installer), version: `1.2`, type: `exe`, silentArgs: [`/S`], tricks: [`corefonts`] } },
+        });
+        const got = await start(`winapp`, [`get`, `tool`, `--catalog`, recipes, `--status`, file, `--run-id`, `get-1`], { state, wine: true }).done;
         assert.equal(got.code, 0, got.err);
         // Kept by its hash, run under the name the URL gave it.
         assert.equal(readFileSync(join(state, `downloads`, `${sha256(installer)}.exe`), `utf8`), installer.toString());
@@ -931,7 +1005,7 @@ test(`winapp get downloads the pinned installer, checks it, installs it with the
         assert.deepEqual(readdirSync(join(state, `tmp`)), []);
 
         // A second install of the same pin, under another name, checks the kept file and fetches nothing.
-        const again = await start(`winapp`, [`get`, `tool`, `--name`, `tool-2`, `--catalog`, catalogFile], { state, wine: true }).done;
+        const again = await start(`winapp`, [`get`, `tool`, `--name`, `tool-2`, `--catalog`, recipes], { state, wine: true }).done;
         assert.equal(again.code, 0, again.err);
         assert.equal(server.hits[`/files/tool-1.2-setup.exe`], 1);
         assert.equal(JSON.parse(readFileSync(join(state, `prefixes`, `tool-2`, `winapp.json`), `utf8`)).catalogId, `tool`);
@@ -940,20 +1014,22 @@ test(`winapp get downloads the pinned installer, checks it, installs it with the
     }
 });
 
-test(`winapp get runs an entry without silentArgs as needing a person, and one with an empty list as unattended`, async () => {
+test(`winapp get runs a recipe without silentArgs as needing a person, and one with an empty list as unattended`, async () => {
     const installer = Buffer.from(`MZ fake Squirrel setup`);
     const server = await serve({ "ChatSetup.exe": installer });
     try {
         const state = fresh();
-        const catalogFile = catalog(state, [
-            { id: `wizard`, install: { url: server.url(`/files/ChatSetup.exe`), sha256: sha256(installer), version: `1`, type: `exe` } },
-            { id: `squirrel`, install: { url: server.url(`/files/ChatSetup.exe`), sha256: sha256(installer), version: `1`, type: `exe`, silentArgs: [] } },
-        ]);
+        const recipes = catalog(state, {
+            wizard: { installer: { url: server.url(`/files/ChatSetup.exe`), sha256: sha256(installer), version: `1`, type: `exe` } },
+            squirrel: { installer: { url: server.url(`/files/ChatSetup.exe`), sha256: sha256(installer), version: `1`, type: `exe`, silentArgs: [] } },
+        });
         for (const [id, interactive] of [[`wizard`, true], [`squirrel`, false]]) {
             const file = join(state, `${id}.json`);
-            const got = await start(`winapp`, [`get`, id, `--catalog`, catalogFile, `--status`, file], { state, wine: true, env: { STUB_COPY: file } }).done;
+            const got = await start(`winapp`, [`get`, id, `--catalog`, recipes, `--status`, file], { state, wine: true, env: { STUB_COPY: file } }).done;
             assert.equal(got.code, 0, got.err);
             assert.equal(statusOf(`${file}.seen`).interactive, interactive, id);
+            // Wine's offer to download Gecko would hold an unattended installer forever; a person can answer it.
+            assert.match(wineLog(state), new RegExp(`^installer WINEDLLOVERRIDES=${interactive ? `` : `mshtml=`}$`, `m`), id);
         }
         // Both ran the installer with no argument at all.
         assert.equal(wineLog(state).match(/^wine \S+\/ChatSetup\.exe$/gm)?.length, 2);
@@ -968,8 +1044,8 @@ test(`winapp get deletes a download whose SHA-256 is not the pinned one, says bo
         const state = fresh();
         const file = join(state, `status.json`);
         const pinned = `0`.repeat(64);
-        const catalogFile = catalog(state, [{ id: `bad`, install: { url: server.url(`/files/x.exe`), sha256: pinned, version: `1`, type: `exe`, silentArgs: [`/S`] } }]);
-        const got = await start(`winapp`, [`get`, `bad`, `--catalog`, catalogFile, `--status`, file], { state, wine: true }).done;
+        const recipes = catalog(state, { bad: { installer: { url: server.url(`/files/x.exe`), sha256: pinned, version: `1`, type: `exe`, silentArgs: [`/S`] } } });
+        const got = await start(`winapp`, [`get`, `bad`, `--catalog`, recipes, `--status`, file], { state, wine: true }).done;
         assert.equal(got.code, 1);
         const status = statusOf(file);
         assert.equal(status.phase, `failed`);
@@ -988,8 +1064,8 @@ test(`winapp get unpacks a zip and installs the program it names, portable`, asy
     const server = await serve({ "tool.zip": archive });
     try {
         const state = fresh();
-        const catalogFile = catalog(state, [{ id: `ziptool`, install: { url: server.url(`/files/tool.zip`), sha256: sha256(archive), version: `1`, type: `zip`, exe: `Tool/tool.exe` } }]);
-        const got = await start(`winapp`, [`get`, `ziptool`, `--catalog`, catalogFile], { state, wine: true }).done;
+        const recipes = catalog(state, { ziptool: { installer: { url: server.url(`/files/tool.zip`), sha256: sha256(archive), version: `1`, type: `zip`, exe: `Tool/tool.exe` } } });
+        const got = await start(`winapp`, [`get`, `ziptool`, `--catalog`, recipes], { state, wine: true }).done;
         assert.equal(got.code, 0, got.err);
         assert.equal(readFileSync(join(state, `prefixes`, `ziptool`, `drive_c`, `apps`, `ziptool`, `Tool`, `tool.exe`), `utf8`), `MZ tool`);
         const app = JSON.parse(readFileSync(join(state, `prefixes`, `ziptool`, `winapp.json`), `utf8`));
@@ -1010,30 +1086,32 @@ test(`winapp install takes a .zip as a portable app: unpacked, copied in, and th
     assert.equal(existsSync(join(state, `tmp`)) && readdirSync(join(state, `tmp`)).length > 0, false, `the unpacked copy is gone`);
 });
 
-test(`winapp get runs the installer a zip wraps, with the entry's silent arguments, when the entry gives them`, async () => {
+test(`winapp get runs the installer a zip wraps, with the recipe's silent arguments, when it gives them`, async () => {
     const archive = zip({ "HxDSetup.exe": Buffer.from(`MZ setup`) });
     const server = await serve({ "setup.zip": archive });
     try {
         const state = fresh();
-        const catalogFile = catalog(state, [
-            { id: `wrapped`, install: { url: server.url(`/files/setup.zip`), sha256: sha256(archive), version: `1`, type: `zip`, exe: `HxDSetup.exe`, silentArgs: [`/VERYSILENT`] } },
-        ]);
-        const got = await start(`winapp`, [`get`, `wrapped`, `--catalog`, catalogFile], { state, wine: true }).done;
+        const recipes = catalog(state, {
+            wrapped: { installer: { url: server.url(`/files/setup.zip`), sha256: sha256(archive), version: `1`, type: `zip`, exe: `HxDSetup.exe`, silentArgs: [`/VERYSILENT`] } },
+        });
+        const got = await start(`winapp`, [`get`, `wrapped`, `--catalog`, recipes], { state, wine: true }).done;
         assert.equal(got.code, 0, got.err);
         assert.match(wineLog(state), /^wine \S+\/unpacked\/HxDSetup\.exe \/VERYSILENT$/m);
+        // Its own folder, so a switch can name a file beside it.
+        assert.match(wineLog(state), /^installer in \S+\/unpacked$/m);
         assert.equal(existsSync(join(state, `prefixes`, `wrapped`, `drive_c`, `apps`, `wrapped`)), false, `not copied in as a portable app`);
     } finally {
         await server.close();
     }
 });
 
-test(`winapp get copies a portable program in under the name the entry gives it`, async () => {
+test(`winapp get copies a portable program in under the name the recipe gives it`, async () => {
     const exe = Buffer.from(`MZ portable`);
     const server = await serve({ "download": exe });
     try {
         const state = fresh();
-        const catalogFile = catalog(state, [{ id: `port`, install: { url: server.url(`/files/download`), sha256: sha256(exe), version: `1`, type: `portable-exe`, exe: `Port.exe` } }]);
-        const got = await start(`winapp`, [`get`, `port`, `--catalog`, catalogFile], { state, wine: true }).done;
+        const recipes = catalog(state, { port: { installer: { url: server.url(`/files/download`), sha256: sha256(exe), version: `1`, type: `portable-exe`, exe: `Port.exe` } } });
+        const got = await start(`winapp`, [`get`, `port`, `--catalog`, recipes], { state, wine: true }).done;
         assert.equal(got.code, 0, got.err);
         assert.equal(readFileSync(join(state, `prefixes`, `port`, `drive_c`, `apps`, `port`, `Port.exe`), `utf8`), `MZ portable`);
     } finally {
@@ -1044,8 +1122,8 @@ test(`winapp get copies a portable program in under the name the entry gives it`
 test(`winapp get --dry-run says what it would fetch and run, and touches nothing`, () => {
     const state = fresh();
     const sha = `a`.repeat(64);
-    const catalogFile = catalog(state, [{ id: `tool`, install: { url: `https://example.com/tool-setup.exe`, sha256: sha, version: `1`, type: `exe`, silentArgs: [`/S`] } }]);
-    const { code, out, err } = run(`winapp`, [`get`, `tool`, `--catalog`, catalogFile, `--dry-run`], { state });
+    const recipes = catalog(state, { tool: { installer: { url: `https://example.com/tool-setup.exe`, sha256: sha, version: `1`, type: `exe`, silentArgs: [`/S`] } } });
+    const { code, out, err } = run(`winapp`, [`get`, `tool`, `--catalog`, recipes, `--dry-run`], { state });
     assert.equal(code, 0, err);
     assert.match(out, new RegExp(`^would download https://example\\.com/tool-setup\\.exe \\(sha256 ${sha}\\) to \\S+/downloads/${sha}\\.exe$`, `m`));
     assert.match(out, /DISPLAY=testhost:7 sh -c 'wine "\$@"; status=\$\?; wineserver -w; exit \$status' winapp \S+\/tool-setup\.exe \/S$/m);
@@ -1053,29 +1131,33 @@ test(`winapp get --dry-run says what it would fetch and run, and touches nothing
     assert.equal(existsSync(join(state, `prefixes`)), false);
 });
 
-test(`winapp get refuses what is not a Wine entry, kernel anti-cheat, unknown ids and broken recipes, each in a sentence`, () => {
+test(`winapp get refuses what does not run in Wine, kernel anti-cheat, unknown ids and broken recipes, each in a sentence`, () => {
     const state = fresh();
-    const install = { url: `https://example.com/x.exe`, sha256: `b`.repeat(64), version: `1`, type: `exe` };
-    const catalogFile = catalog(state, [
-        { id: `game`, kind: `game`, tier: `proton`, install },
-        { id: `cheat`, kind: `game`, tier: `wine`, antiCheat: `kernel`, install },
-        { id: `nopin`, install: { ...install, sha256: undefined } },
-    ], false);
+    const installer = { url: `https://example.com/x.exe`, sha256: `b`.repeat(64), version: `1`, type: `exe` };
+    const recipes = catalog(state, {
+        game: { runs: `proton`, installer },
+        cheat: { antiCheat: `kernel`, installer },
+        nopin: { installer: { ...installer, sha256: undefined } },
+    }, false);
+    writeFileSync(join(recipes, `half.json`), `{ "id": "half", `);
     const file = join(state, `status.json`);
-    const proton = run(`winapp`, [`get`, `game`, `--catalog`, catalogFile, `--status`, file], { state });
+    const proton = run(`winapp`, [`get`, `game`, `--catalog`, recipes, `--status`, file], { state });
     assert.equal(proton.code, 2);
-    assert.match(proton.err, /"game" is a proton entry, not a Wine one/);
-    assert.match(statusOf(file).error ?? ``, /not a Wine one/);
-    const cheat = run(`winapp`, [`get`, `cheat`, `--catalog`, catalogFile], { state });
+    assert.match(proton.err, /"game" does not run in Wine, and winapp installs only what does \(use games run\)/);
+    assert.match(statusOf(file).error ?? ``, /does not run in Wine/);
+    const cheat = run(`winapp`, [`get`, `cheat`, `--catalog`, recipes], { state });
     assert.equal(cheat.code, 69);
     assert.match(cheat.err, /kernel-level anti-cheat/);
-    assert.match(run(`winapp`, [`get`, `ghost`, `--catalog`, catalogFile], { state }).err, /the catalog has no entry "ghost"/);
-    const nopin = run(`winapp`, [`get`, `nopin`, `--catalog`, catalogFile], { state });
+    assert.match(run(`winapp`, [`get`, `ghost`, `--catalog`, recipes], { state }).err, /the catalog has no app "ghost"/);
+    const nopin = run(`winapp`, [`get`, `nopin`, `--catalog`, recipes], { state });
     assert.equal(nopin.code, 1);
-    assert.match(nopin.err, /"nopin" has no usable install\.sha256/);
+    assert.match(nopin.err, /"nopin" has no usable installer\.sha256/);
+    assert.match(run(`winapp`, [`get`, `half`, `--catalog`, recipes], { state }).err, /half\.json is not valid JSON/);
+    // An id names a file of that folder and none above it.
+    assert.match(run(`winapp`, [`get`, `../status`, `--catalog`, recipes], { state }).err, /the catalog has no app "\.\.\/status"/);
     // $WINDOWS_APPS_CATALOG stands in for --catalog.
-    assert.match(run(`winapp`, [`get`, `game`], { state, env: { WINDOWS_APPS_CATALOG: catalogFile } }).err, /not a Wine one/);
-    assert.match(run(`winapp`, [`get`, `x`], { state }).err, /the catalog \S+ cannot be read: no such file/);
+    assert.match(run(`winapp`, [`get`, `game`], { state, env: { WINDOWS_APPS_CATALOG: recipes } }).err, /does not run in Wine/);
+    assert.match(run(`winapp`, [`get`, `x`], { state }).err, /the catalog \S+ cannot be read: no such folder/);
 });
 
 /* games: what the backend reads */
@@ -1110,6 +1192,9 @@ test(`games library --json reads every Steam library's manifests and leaves out 
         writeFileSync(join(dir, `steamapps`, `appmanifest_${appId}.acf`), `"AppState"\n{\n\t"appid"\t\t"${appId}"\n\t"name"\t\t"${name}"\n\t"StateFlags"\t\t"${flags}"\n\t"installdir"\t\t"${name}"\n${extra}}\n`);
     manifest(steamDir, 570, `Dota 2`, 4, `\t"SizeOnDisk"\t\t"1000"\n\t"LastPlayed"\t\t"1733200000"\n`);
     manifest(second, 620, `Portal 2`, 1026, `\t"SizeOnDisk"\t\t"2000"\n\t"LastPlayed"\t\t"0"\n`);
+    // An update waits for its next start, and one is being downloaded over a game that is all here.
+    manifest(second, 630, `Half-Life`, 6);
+    manifest(second, 640, `Rust`, 1048582);
     manifest(steamDir, 1493710, `Proton Experimental`, 4);
     manifest(steamDir, 228980, `Steamworks Common Redistributables`, 4);
 
@@ -1121,6 +1206,8 @@ test(`games library --json reads every Steam library's manifests and leaves out 
     assert.deepEqual(library.games, [
         { appId: 570, name: `Dota 2`, installDir: join(steamDir, `steamapps`, `common`, `Dota 2`), sizeBytes: 1000, state: `installed`, lastPlayed: `2024-12-03T04:26:40.000Z` },
         { appId: 620, name: `Portal 2`, installDir: join(second, `steamapps`, `common`, `Portal 2`), sizeBytes: 2000, state: `updating` },
+        { appId: 630, name: `Half-Life`, installDir: join(second, `steamapps`, `common`, `Half-Life`), sizeBytes: 0, state: `installed` },
+        { appId: 640, name: `Rust`, installDir: join(second, `steamapps`, `common`, `Rust`), sizeBytes: 0, state: `updating` },
     ]);
     assert.match(run(`games`, [`library`], { state }).out, /^570\s+Dota 2 {2}· {2}installed/m);
     // No Steam at all is an empty library, not an error.
@@ -1131,14 +1218,14 @@ test(`games play starts Steam with the game where a GPU draws, or hands it to th
     const state = fresh();
     const cold = run(`games`, [`play`, `570`, `--dry-run`], { state, gpuRun: true });
     assert.equal(cold.code, 0, cold.err);
-    assert.match(cold.out, new RegExp(`HOME=${state}/steam/home DISPLAY=testhost:7 gpu-run -- ${state}/steam/launcher/steam-launcher/steam -applaunch 570$`, `m`));
+    assert.match(cold.out, new RegExp(`DISPLAY=testhost:7 gpu-run -- sh \\S+/player env .*HOME=${state}/steam/home .*${state}/steam/launcher/steam-launcher/steam -applaunch 570$`, `m`));
     assert.doesNotMatch(cold.out, /cef-disable-gpu/);
 
     mkdirSync(join(state, `run`), { recursive: true });
     writeFileSync(join(state, `run`, `steam.json`), JSON.stringify({ pid: process.pid, since: `x`, where: `desktop`, runId: `s` }));
     const warm = run(`games`, [`play`, `570`, `--dry-run`], { state, gpuRun: true });
     assert.equal(warm.code, 0, warm.err);
-    assert.match(warm.out, new RegExp(`HOME=${state}/steam/home ${state}/steam/launcher/steam-launcher/steam steam://rungameid/570$`, `m`));
+    assert.match(warm.out, new RegExp(`^sh \\S+/player env .*HOME=${state}/steam/home .*${state}/steam/launcher/steam-launcher/steam steam://rungameid/570$`, `m`));
 
     // A game needs a GPU even when Steam's window is open on the CPU.
     const none = run(`games`, [`play`, `570`, `--dry-run`], { state });
@@ -1151,12 +1238,12 @@ test(`games play starts Steam with the game where a GPU draws, or hands it to th
 test(`games steam opens Steam's own window on the CPU-drawn desktop where there is no GPU, and says games will not run`, () => {
     const cpu = run(`games`, [`steam`, `--dry-run`]);
     assert.equal(cpu.code, 0, cpu.err);
-    assert.match(cpu.out, /HOME=\S+\/steam\/home DISPLAY=testhost:7 \S+\/steam-launcher\/steam -cef-disable-gpu -cef-disable-gpu-compositing$/m);
+    assert.match(cpu.out, /DISPLAY=testhost:7 sh \S+\/player env .*HOME=\S+\/steam\/home .*\S+\/steam-launcher\/steam -cef-disable-gpu -cef-disable-gpu-compositing$/m);
     assert.doesNotMatch(cpu.out, /gpu-run/);
     assert.match(cpu.err, /games it starts need a GPU/);
     // With gpu-run's GPU, Steam draws there and CEF keeps its GPU.
     const gpu = run(`games`, [`steam`, `--dry-run`], { gpuRun: true });
-    assert.match(gpu.out, /DISPLAY=testhost:7 gpu-run -- \S+\/steam-launcher\/steam$/m);
+    assert.match(gpu.out, /DISPLAY=testhost:7 gpu-run -- sh \S+\/player env .*\/steam-launcher\/steam$/m);
     // games run stays refused without a GPU.
     assert.equal(run(`games`, [`run`, program(), `--dry-run`]).code, 69);
 });
@@ -1271,6 +1358,47 @@ test(`winvm create --status follows the VM until Windows answers RDP`, async () 
     }
 });
 
+test(`games steam switches a laptop's NVIDIA card on before Steam starts, and only where it was lent`, () => {
+    const order = (lent) => {
+        const state = fresh();
+        const bin = join(state, `steam-bin`);
+        for (const name of [`steam`, `nvidia-smi`]) {
+            stub(bin, name, `echo ${name} >> "$WINDOWS_APPS_HOME/order.log"`);
+        }
+        const { code, err } = run(`games`, [`steam`], { state, env: { ...twoChips(lent).env, PATH: `${bin}:${join(root, `host-bin`)}:${join(root, `sys-bin`)}` } });
+        assert.equal(code, 0, err);
+        return readFileSync(join(state, `order.log`), `utf8`).trim().split(`\n`);
+    };
+    assert.deepEqual(order(true), [`nvidia-smi`, `steam`]);
+    assert.deepEqual(order(false), [`steam`]);
+});
+
+test(`games steam stopped takes Steam with it from behind a shell that waits for it`, async () => {
+    const state = fresh();
+    const bin = join(state, `steam-bin`);
+    const steam = `trap 'echo told >> "$WINDOWS_APPS_HOME/told.log"; exit 0' TERM; echo up >> "$WINDOWS_APPS_HOME/up.log"; while :; do sleep 0.1; done`;
+    // As on-screen --x11 does: it has a trap of its own, and the program in front of it.
+    stub(bin, `steam`, `trap 'exit 143' TERM\nsh -c '${steam.replaceAll(`'`, `'\\''`)}'\nexit 0`);
+    const running = start(`games`, [`steam`], { state, env: { PATH: `${bin}:${join(root, `host-bin`)}:${join(root, `sys-bin`)}` } });
+    await until(() => existsSync(join(state, `up.log`)), `Steam to start`);
+    process.kill(running.pid, `SIGTERM`);
+    assert.equal((await running.done).code, 143);
+    await until(() => existsSync(join(state, `told.log`)), `Steam to be told`);
+});
+
+test(`games steam records a Steam that was stopped as stopped, and one that failed with its exit code`, () => {
+    const exitCodeAfter = (script) => {
+        const state = fresh();
+        const bin = join(state, `steam-bin`);
+        stub(bin, `steam`, script);
+        run(`games`, [`steam`], { state, env: { PATH: `${bin}:${join(root, `host-bin`)}:${join(root, `sys-bin`)}` } });
+        return results(state)[0]?.exitCode;
+    };
+    // 143 is a shell in between saying that Steam was ended by SIGTERM.
+    assert.equal(exitCodeAfter(`exit 143`), null);
+    assert.equal(exitCodeAfter(`exit 1`), 1);
+});
+
 test(`games steam keeps run/steam.json while Steam runs, so doctor says it runs, and removes it when stopped`, async () => {
     const state = fresh();
     // A Steam baked into the image (steam on PATH) that runs until it is told to stop.
@@ -1291,5 +1419,7 @@ test(`games steam keeps run/steam.json while Steam runs, so doctor says it runs,
     const ended = await running.done;
     assert.equal(ended.code, 143, ended.err);
     assert.equal(existsSync(join(state, `run`, `steam.json`)), false);
+    // Stopped from outside: no end of its own to record.
+    assert.equal(existsSync(join(state, `results.jsonl`)), false);
     assert.equal(schemas.GamesDoctorSchema.parse(JSON.parse(run(`games`, [`doctor`, `--json`], place).out)).steam.running, false);
 });

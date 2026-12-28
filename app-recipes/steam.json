@@ -1,0 +1,18 @@
+{
+    "id": "steam",
+    "name": "Steam",
+    "summary": "Valve's games store and launcher; installs and updates your Steam library.",
+    "category": "games",
+    "kind": "store",
+    "homepage": "https://store.steampowered.com",
+    "mark": {
+        "slug": "steam",
+        "color": "#1b2838"
+    },
+    "builds": {
+        "linux": {},
+        "windows": {
+            "winget": "Valve.Steam"
+        }
+    }
+}

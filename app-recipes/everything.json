@@ -1,0 +1,35 @@
+{
+    "id": "everything",
+    "name": "Everything",
+    "summary": "Instant file-name search for all of your NTFS drives.",
+    "category": "tools",
+    "homepage": "https://www.voidtools.com",
+    "mark": {
+        "color": "#f5a623",
+        "dark": true
+    },
+    "builds": {
+        "windows": {
+            "winget": "voidtools.Everything",
+            "runs": "wine",
+            "installer": {
+                "url": "https://www.voidtools.com/Everything-1.4.1.1032.x64.msi",
+                "sha256": "4e7a80885aab8566b750c56a2a2b3e7c3c1f4920bcc53777e07f5eeb9e1f7485",
+                "version": "1.4.1.1032",
+                "type": "msi",
+                "silentArgs": [
+                    "/qn"
+                ],
+                "sizeMB": 2
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

@@ -1,0 +1,25 @@
+{
+    "id": "baldurs-gate-3",
+    "name": "Baldur's Gate 3",
+    "summary": "Larian's Dungeons & Dragons RPG epic.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/1086940",
+    "mark": {
+        "color": "#6b5b95"
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 1086940,
+            "umu": "umu-1086940",
+            "needs": [
+                "gpu"
+            ],
+            "protondb": {
+                "tier": "gold",
+                "reports": 1475
+            }
+        }
+    }
+}

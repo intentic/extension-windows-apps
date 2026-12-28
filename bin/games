@@ -6,20 +6,27 @@
    Games need a GPU, and this sandbox reaches one two ways: an app on the owner's screen on Intentic OS draws on the
    screen's GPU (bin/on-screen hands it the render node), and `gpu-run` lends the GPU to one command where the sandbox
    has one. Where neither is true (every hosted sandbox) this refuses rather than starting a game nobody could play.
+   Games and Steam run as an ordinary user, not as root (lib/player.sh).
    Proton, the Steam Linux Runtime and Steam live under .intentic/local/windows-apps/games and /steam, so the
    gigabytes they download survive the container being recreated. */
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
-import { catalogPath, loadCatalog } from "../lib/catalog.mjs";
+import { basename, dirname, join, resolve } from "node:path";
+import { idOfSteamApp, recipesFolder } from "../lib/recipes.mjs";
 import {
+    CARD_NOT_LENT,
     DESKTOP_MISSING,
+    GAMES_LAYER_MISSING,
     UNAVAILABLE,
     USAGE,
     appendResult,
+    asPlayer,
+    cardEnv,
     desktopDisplay,
     desktopEnv,
     die,
     download,
+    exitCodeOf,
+    gamesLayer,
     gpuRun,
     newRunId,
     ntsync,
@@ -27,17 +34,20 @@ import {
     onStopSignal,
     parseArgs,
     pidAlive,
+    playerOwns,
     readRunFile,
     removeRunFile,
     run,
     runAsync,
     screen,
     screenGpu,
+    secondCard,
     slug,
     stateDir,
     statusArg,
     statusFile,
     table,
+    wakeCard,
     which,
     writeRunFile,
 } from "../lib/common.mjs";
@@ -74,9 +84,11 @@ Where games run (they need a GPU):
 
 Steam is not in the image: games steam downloads Valve's bootstrap (pinned, checked against its SHA-256) into
 .intentic/local/windows-apps/steam and keeps Steam's home there; --install-only stops after that, and --status keeps a
-JSON status file of the download. Its window is X11, so on the owner's screen it needs xwayland-satellite
-(environment propose xwayland --pack). Steam's own window may draw on the CPU on this sandbox's desktop where there is
-no GPU, but the games it starts may not. While Steam runs, .intentic/local/windows-apps/run/steam.json says so.
+JSON status file of the download. Steam's own window may draw on the CPU on this sandbox's desktop where there is no
+GPU, but the games it starts may not. While Steam runs, .intentic/local/windows-apps/run/steam.json says so.
+
+Games and Steam run as the user "player", not as root: a game may write in its own folder, and its .exe has to be where
+that user can reach it (the workspace, not /root).
 
 play starts a game Steam has installed: handed to the running Steam (steam://rungameid/<id>), else Steam starts with
 -applaunch <id> and play stays until Steam exits, as games steam does. When the game ends, a line goes to
@@ -107,6 +119,10 @@ const note = (message) => process.stderr.write(`${TOOL}: ${message}\n`);
 const SCREEN_MISSING =
     "this sandbox can't show windows on this computer's screen: that needs Intentic OS desktop edition with its screen session running and the owner not having turned it off (System settings, Sandbox windows), or a Windows PC running Intentic's engine and the xwayland image pack.";
 
+// Proton draws through X11 here too: its Wayland driver would need the screen's own socket, which only root opens.
+const X11_MISSING =
+    "games and Steam open X11 windows, which this sandbox's image cannot show on the owner's screen yet. Updating the sandbox brings that; `environment propose xwayland --pack` and a rebuild add it to this image.";
+
 /** @param {string} why */
 const noGpu = (why) =>
     `no GPU for games here (${why}). A hosted sandbox has none, and a 3D game drawn on the CPU is not playable. Run it on Intentic OS with a GPU; for 2D Windows programs use winapp, which draws on the CPU.`;
@@ -121,16 +137,21 @@ const whereTo = (flag) => {
         die(TOOL, "pick one of --screen and --desktop", USAGE);
     }
     const here = screen();
-    const onScreen = here.available || here.under;
-    if (flag.desktop !== true && onScreen) {
+    if (flag.desktop !== true && (here.available || here.under)) {
         const gpu = screenGpu();
-        // A screen that would draw a game on the CPU (a Windows PC's has no render node) beside a desktop with a GPU: the
-        // game goes where the GPU is, unless the screen was asked for by name.
-        if (!gpu.ok && flag.screen !== true && !here.under && gpuRun().ok) {
+        // A screen that would draw a game on the CPU (a Windows PC's has no render node), or not show it, beside a desktop
+        // with a GPU: the game goes to the desktop, unless the screen was asked for by name.
+        if ((!gpu.ok || !here.x11) && flag.screen !== true && !here.under && gpuRun().ok) {
             return "desktop";
         }
         if (!gpu.ok) {
             die(TOOL, `the owner's screen is here, but a game there would draw on the CPU: ${gpu.reasons.join("; ")}.`, UNAVAILABLE);
+        }
+        if (!here.x11) {
+            die(TOOL, X11_MISSING, UNAVAILABLE);
+        }
+        if (secondCard()?.lent === false) {
+            note(CARD_NOT_LENT);
         }
         return "screen";
     }
@@ -144,39 +165,39 @@ const whereTo = (flag) => {
     return "desktop";
 };
 
+/** @param {boolean} dryRun */
+const needsGamesLayer = (dryRun) => {
+    if (gamesLayer()) {
+        return;
+    }
+    if (!dryRun) {
+        die(TOOL, GAMES_LAYER_MISSING, UNAVAILABLE);
+    }
+    note(`${GAMES_LAYER_MISSING} (dry run: printing the command anyway)`);
+};
+
 /**
- * The command that runs `command` where it draws: on the screen (X11 through the satellite when the image has it, else
- * the Wayland path, which Proton takes when asked), on this sandbox's desktop through gpu-run, or (`gpu: false`, for
- * Steam's own window only) on that desktop drawn on the CPU.
+ * The command that runs `command` as the player where it draws: on the screen (X11, on the strongest chip lent to this
+ * sandbox), on this sandbox's desktop through gpu-run, or (`gpu: false`, for Steam's own window only) on that desktop
+ * drawn on the CPU. `env` is the game's own; `own` a folder of root's it may write in.
  * @param {"screen" | "desktop"} where @param {string[]} command @param {Record<string, string | undefined>} env
- * @param {{ dryRun: boolean, gpu?: boolean }} options
+ * @param {{ dryRun: boolean, gpu?: boolean, own?: string }} options
  * @returns {{ command: string, args: string[], env: Record<string, string | undefined> }}
  */
 const launchSpec = (where, command, env, options) => {
-    if (where === "desktop") {
-        const display = desktopDisplay();
-        if (display === undefined) {
-            if (!options.dryRun) {
-                die(TOOL, DESKTOP_MISSING, UNAVAILABLE);
-            }
-            note(DESKTOP_MISSING);
+    if (where === "screen") {
+        return { command: "on-screen", args: ["--x11", ...asPlayer(command, { ...env, ...cardEnv() }, options)], env: {} };
+    }
+    const display = desktopDisplay();
+    if (display === undefined) {
+        if (!options.dryRun) {
+            die(TOOL, DESKTOP_MISSING, UNAVAILABLE);
         }
-        const shown = { ...env, ...desktopEnv(display ?? ":99") };
-        return options.gpu === false ? { command: command[0] ?? "", args: command.slice(1), env: shown } : { command: "gpu-run", args: ["--", ...command], env: shown };
+        note(DESKTOP_MISSING);
     }
-    const here = screen();
-    if (here.x11) {
-        return { command: "on-screen", args: ["--x11", ...command], env };
-    }
-    note("this image has no xwayland-satellite, so Proton draws through its experimental Wayland driver (PROTON_ENABLE_WAYLAND=1). If the game misbehaves, the owner approves `environment propose xwayland --pack`.");
-    const wayland = { ...env, PROTON_ENABLE_WAYLAND: "1" };
-    return here.under ? { command: command[0] ?? "", args: command.slice(1), env: wayland } : { command: "on-screen", args: command, env: wayland };
-};
-
-/** @param {"screen" | "desktop"} where @param {string[]} command @param {Record<string, string | undefined>} env @param {{ dryRun: boolean }} options */
-const launch = (where, command, env, options) => {
-    const spec = launchSpec(where, command, env, options);
-    return run(spec.command, spec.args, { env: spec.env, dryRun: options.dryRun });
+    const player = asPlayer(command, env, options);
+    const [first = "", ...rest] = options.gpu === false ? player : ["gpu-run", "--", ...player];
+    return { command: first, args: rest, env: desktopEnv(display ?? ":99") };
 };
 
 /** @param {string[]} argv */
@@ -207,7 +228,9 @@ const runGame = (argv) => {
         return die(TOOL, `--game-id ${gameId}: umu ids look like umu-<id> (umu-1091500); see github.com/Open-Wine-Components/umu-database`, USAGE);
     }
     const where = whereTo(flag);
+    needsGamesLayer(dryRun);
     note(ANTI_CHEAT);
+    const own = dirname(program);
     const prefixName = slug(option.prefix ?? (gameId === "umu-default" ? basename(program).replace(/\.exe$/i, "") : gameId));
     const proton = option.proton;
     /** @type {Record<string, string | undefined>} */
@@ -216,14 +239,21 @@ const runGame = (argv) => {
         WINEPREFIX: join(GAMES, "prefixes", prefixName),
         // Proton and the Steam Linux Runtime, downloaded on first use: kept in the workspace, not the container's home.
         UMU_FOLDERS_PATH: join(GAMES, "umu"),
+        HOME: join(GAMES, "home"),
         XDG_CACHE_HOME: join(GAMES, "cache"),
+        XDG_CONFIG_HOME: undefined,
+        XDG_DATA_HOME: undefined,
         ...(option.store === undefined ? {} : { STORE: option.store }),
         ...(proton === undefined ? {} : { PROTONPATH: existsSync(resolve(proton)) && proton.includes("/") ? resolve(proton) : proton }),
     };
+    const spec = launchSpec(where, ["umu-run", program, ...gameArgs, ...rest], env, { dryRun, own });
     if (!dryRun) {
-        mkdirSync(join(GAMES, "prefixes"), { recursive: true });
+        for (const dir of [GAMES, join(GAMES, "home"), join(GAMES, "prefixes")]) {
+            playerOwns(dir);
+        }
     }
-    return launch(where, ["umu-run", program, ...gameArgs, ...rest], env, { dryRun });
+    // Windows starts a program in its own folder, and many games look for their files there.
+    return run(spec.command, spec.args, { env: spec.env, dryRun, cwd: own });
 };
 
 /**
@@ -291,7 +321,7 @@ const steamRunning = () => {
 /** Steam keeps its client, its library and its Protons under HOME: the workspace's, so a recreate keeps them all. @param {boolean} dryRun */
 const steamEnv = (dryRun) => {
     if (!dryRun) {
-        mkdirSync(STEAM_HOME, { recursive: true });
+        playerOwns(STEAM_HOME);
     }
     return { HOME: STEAM_HOME, XDG_DATA_HOME: undefined, XDG_CONFIG_HOME: undefined, XDG_CACHE_HOME: undefined };
 };
@@ -315,10 +345,20 @@ const steamWhere = (flag) => {
     return { where: "desktop", gpu: gpuRun().ok };
 };
 
-/** The catalog entry for a Steam app id, when the catalog has one (best effort: no catalog, no id). @param {number} appId */
+/**
+ * Hands `args` to the Steam already running, through its launcher, as the user it runs as (another's word it does not
+ * take). @param {string[]} args @param {boolean} dryRun
+ */
+const toRunningSteam = async (args, dryRun) => {
+    const command = await steamCommand(dryRun, statusFile(undefined, "steam"));
+    const [first = "", ...rest] = asPlayer([command, ...args], steamEnv(dryRun));
+    return (await runAsync(first, rest, { dryRun })).code;
+};
+
+/** The catalog's id for a Steam app id, when a recipe has it (best effort: no recipes, no id). @param {number} appId */
 const catalogIdFor = (appId) => {
     try {
-        return loadCatalog(catalogPath(undefined)).find((entry) => entry.steamAppId === appId)?.id;
+        return idOfSteamApp(recipesFolder(undefined), appId);
     } catch {
         return undefined;
     }
@@ -376,15 +416,15 @@ const watchGame = (appId, appearWithin) => {
  * @param {ReturnType<typeof statusFile>} status @param {string} runId
  */
 const runSteam = async (place, args, dryRun, status, runId) => {
-    // Checked before anything is downloaded: Steam's window is X11 only, so the screen needs the satellite.
+    // Checked before anything is downloaded.
     if (place.where === "screen" && !screen().x11) {
-        return die(TOOL, "Steam's window is X11 only, and this image has no xwayland-satellite for the owner's screen: the owner approves `environment propose xwayland --pack` and rebuilds. Or use --desktop.", UNAVAILABLE);
+        return die(TOOL, `${X11_MISSING} Or use --desktop.`, UNAVAILABLE);
+    }
+    if (place.where === "screen" && secondCard()?.lent === false) {
+        note(CARD_NOT_LENT);
     }
     const command = await steamCommand(dryRun, status);
     status.done();
-    if (process.getuid?.() === 0) {
-        note("Steam runs here as root, which Valve does not support; if it refuses to start or misbehaves, that is the likely reason.");
-    }
     if (!place.gpu) {
         note(`no GPU for ${place.where === "screen" ? "the owner's screen" : "this sandbox's desktop"}: Steam's own window draws on the CPU, but the games it starts need a GPU and will not run here (games doctor says what is missing).`);
     }
@@ -393,10 +433,23 @@ const runSteam = async (place, args, dryRun, status, runId) => {
     if (dryRun) {
         return (await runAsync(spec.command, spec.args, { env: spec.env, dryRun })).code;
     }
-    writeRunFile("steam", { pid: process.pid, since: new Date().toISOString(), where: place.where, runId });
+    const started = Date.now();
+    writeRunFile("steam", { pid: process.pid, since: new Date(started).toISOString(), where: place.where, runId });
     onStopSignal(() => removeRunFile("steam", runId));
+    wakeCard();
     const result = await runAsync(spec.command, spec.args, { env: spec.env });
     removeRunFile("steam", runId);
+    // How it ended, for the Apps view: a Steam that would not start says so on its tile.
+    appendResult({
+        op: "run",
+        at: new Date().toISOString(),
+        runId,
+        app: "steam",
+        tier: "steam",
+        host: place.where === "screen" ? "screen" : place.gpu ? "gpu" : "cpu",
+        exitCode: exitCodeOf(result),
+        durationMs: Date.now() - started,
+    });
     return result.code;
 };
 
@@ -410,6 +463,7 @@ const steam = async (argv) => {
     const { flag, option, rest } = args;
     const dryRun = flag["dry-run"] === true;
     const status = statusFile(dryRun ? undefined : option.status, "steam");
+    needsGamesLayer(dryRun);
     if (flag["install-only"] === true) {
         const command = await steamCommand(dryRun, status);
         status.done();
@@ -419,8 +473,7 @@ const steam = async (argv) => {
     if (!dryRun && steamRunning()) {
         // The launcher hands its arguments to the Steam already running, which brings its window up, and returns.
         status.done();
-        const command = await steamCommand(false, status);
-        return (await runAsync(command, rest, { env: steamEnv(false) })).code;
+        return toRunningSteam(rest, false);
     }
     return runSteam(steamWhere(flag), rest, dryRun, status, option["run-id"] ?? newRunId());
 };
@@ -440,6 +493,7 @@ const play = async (argv) => {
     const dryRun = flag["dry-run"] === true;
     // A game needs a GPU wherever Steam's window is.
     const where = whereTo(flag);
+    needsGamesLayer(dryRun);
     const runId = option["run-id"] ?? newRunId();
     const catalogId = catalogIdFor(appId);
     const started = Date.now();
@@ -467,13 +521,12 @@ const play = async (argv) => {
     }
 
     if (steamRunning()) {
-        const command = await steamCommand(dryRun, statusFile(undefined, "steam"));
-        const handed = await runAsync(command, [`steam://rungameid/${appId}`], { env: steamEnv(dryRun), dryRun });
+        const handed = await toRunningSteam([`steam://rungameid/${appId}`], dryRun);
         if (dryRun) {
-            return handed.code;
+            return handed;
         }
-        if (handed.code !== 0) {
-            return die(TOOL, `Steam did not take steam://rungameid/${appId} (its launcher exited with status ${handed.code})`, 1);
+        if (handed !== 0) {
+            return die(TOOL, `Steam did not take steam://rungameid/${appId} (its launcher exited with status ${handed})`, 1);
         }
         process.stdout.write(`handed app ${appId} to the running Steam; waiting for the game to start and end\n`);
         const game = await watchGame(appId, 10 * 60_000).ended;
@@ -524,6 +577,14 @@ const readVdf = (path) => {
 // Steam installs its own tools as apps: the runtimes games run in, Proton builds and the shared redistributables.
 const NOT_A_GAME = /^(Proton\b|Steam Linux Runtime|Steamworks Common Redistributables|SteamVR\b)/i;
 
+// Bits of a manifest's StateFlags: all of it is here, and Steam is at work on it now (update running, started, preallocating,
+// downloading, staging, committing).
+const FULLY_INSTALLED = 4;
+const AT_WORK = 0x100 | 0x400 | 0x80000 | 0x100000 | 0x200000 | 0x400000;
+
+/** An installed game with an update waiting (6) plays: Steam gets the update as it is opened. @param {number} flags @returns {"installed" | "updating"} */
+const steamState = (flags) => ((flags & FULLY_INSTALLED) !== 0 && (flags & AT_WORK) === 0 ? "installed" : "updating");
+
 /** The games installed in every Steam library, from Steam's own manifests (src/contract.ts GamesLibrarySchema). */
 const readLibrary = () => {
     const dir = steamDir();
@@ -569,7 +630,7 @@ const readLibrary = () => {
                 name,
                 installDir: join(apps, "common", installDir),
                 sizeBytes: Number.isFinite(size) && size >= 0 ? size : 0,
-                state: Number(vdfGet(state, "StateFlags")) === 4 ? "installed" : "updating",
+                state: steamState(Number(vdfGet(state, "StateFlags"))),
                 ...(Number.isFinite(lastPlayed) && lastPlayed > 0 ? { lastPlayed: new Date(lastPlayed * 1000).toISOString() } : {}),
             });
         }
@@ -624,12 +685,13 @@ const doctor = (argv) => {
     const here = screen();
     const gpu = screenGpu();
     const lent = gpuRun();
+    const card = secondCard();
     const onScreen = here.available || here.under;
     if (args.flag.json === true) {
         // src/contract.ts GamesDoctorSchema. It exits 0 whatever is missing: the answer is the JSON.
         const answer = {
             umu: which("umu-run") ?? null,
-            screen: { available: onScreen, gpu: onScreen && gpu.ok },
+            screen: { available: onScreen, gpu: onScreen && gpu.ok, ...(onScreen && card?.lent === false ? { idleCard: true } : {}) },
             gpuRun: { available: lent.ok, detail: lent.ok ? "a GPU for this sandbox's desktop" : lent.why },
             steam: { installed: steamInstalled(), running: steamRunning(), dir: STEAM },
             ntsync: ntsync().open,
@@ -640,8 +702,10 @@ const doctor = (argv) => {
     /** @type {[string, string][]} */
     const rows = [
         ["umu-run", which("umu-run") ?? "missing (the windows-apps image layer, after the owner approves it and rebuilds)"],
-        ["owner's screen", onScreen ? `available${here.x11 ? ", X11 through xwayland-satellite" : ", Wayland only (Proton's experimental Wayland driver; Steam needs xwayland)"}` : "not available"],
+        ["owner's screen", onScreen ? `available${here.x11 ? ", X11 through xwayland-satellite" : ", but not to X11 windows, which games and Steam open: updating the sandbox brings that"}` : "not available"],
         ["GPU on the screen", onScreen ? (gpu.ok ? `${gpu.node} with ${gpu.drivers.join(", ")}` : `no: ${gpu.reasons.join("; ")}`) : "n/a"],
+        ...(card === undefined ? [] : [/** @type {[string, string]} */ (["NVIDIA card", card.lent ? `${card.node}, which games draw on` : CARD_NOT_LENT])]),
+        ["games layer", gamesLayer() ? "here: games run as the user player" : GAMES_LAYER_MISSING],
         ["gpu-run", lent.ok ? "a GPU for this sandbox's desktop" : lent.why],
         ["ntsync", ntsyncRow("Proton falls back to fsync")],
         [
@@ -651,8 +715,14 @@ const doctor = (argv) => {
         ["anti-cheat", ANTI_CHEAT],
     ];
     process.stdout.write(`${table(rows)}\n`);
-    const ready = (onScreen && gpu.ok) || lent.ok;
-    process.stdout.write(ready ? "games can run here.\n" : `${noGpu(onScreen ? gpu.reasons.join("; ") : lent.why)}\nSteam's own window still opens on this sandbox's desktop, drawn on the CPU (games steam --desktop).\n`);
+    const drawn = (onScreen && gpu.ok) || lent.ok;
+    const missing = !drawn ? undefined : !gamesLayer() ? GAMES_LAYER_MISSING : lent.ok || here.x11 ? undefined : X11_MISSING;
+    const ready = drawn && missing === undefined;
+    process.stdout.write(
+        ready
+            ? "games can run here.\n"
+            : `${missing ?? `${noGpu(onScreen ? gpu.reasons.join("; ") : lent.why)}\nSteam's own window still opens on this sandbox's desktop, drawn on the CPU (games steam --desktop).`}\n`,
+    );
     return ready ? 0 : UNAVAILABLE;
 };
 

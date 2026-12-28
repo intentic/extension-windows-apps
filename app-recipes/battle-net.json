@@ -1,0 +1,26 @@
+{
+    "id": "battle-net",
+    "name": "Battle.net",
+    "summary": "Blizzard's launcher for World of Warcraft, Diablo, Overwatch and more.",
+    "category": "games",
+    "kind": "store",
+    "homepage": "https://www.blizzard.com/apps/battle-net/desktop",
+    "mark": {
+        "slug": "battledotnet",
+        "color": "#00aeff"
+    },
+    "builds": {
+        "windows": {
+            "winget": "Blizzard.BattleNet",
+            "runs": "wine",
+            "installer": {
+                "url": "https://downloader.battle.net/download/getInstaller?os=win&installer=Battle.net-Setup.exe",
+                "sha256": "f4643a2086c0cecb1ab68cc601bf38c1a0a6f7ef5914ad03375cc9449385bec6",
+                "version": "2.0.0.4232",
+                "type": "exe",
+                "sizeMB": 5
+            },
+            "note": "Installer is a downloader stub with no documented silent switches."
+        }
+    }
+}

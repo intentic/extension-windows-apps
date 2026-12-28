@@ -1,0 +1,26 @@
+{
+    "id": "gta-v",
+    "name": "Grand Theft Auto V",
+    "summary": "Rockstar's Los Santos sandbox; GTA Online uses BattlEye.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/271590",
+    "mark": {
+        "color": "#7ec850",
+        "dark": true
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 271590,
+            "umu": "umu-271590",
+            "needs": [
+                "gpu"
+            ],
+            "protondb": {
+                "tier": "gold",
+                "reports": 1531
+            }
+        }
+    }
+}

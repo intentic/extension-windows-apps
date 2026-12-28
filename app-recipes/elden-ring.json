@@ -1,0 +1,25 @@
+{
+    "id": "elden-ring",
+    "name": "Elden Ring",
+    "summary": "FromSoftware's open-world action RPG.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/1245620",
+    "mark": {
+        "color": "#b08d57"
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 1245620,
+            "umu": "umu-1245620",
+            "needs": [
+                "gpu"
+            ],
+            "protondb": {
+                "tier": "gold",
+                "reports": 1960
+            }
+        }
+    }
+}

@@ -1,0 +1,43 @@
+{
+    "id": "winscp",
+    "name": "WinSCP",
+    "summary": "Graphical SFTP, SCP and FTP client for Windows.",
+    "category": "tools",
+    "homepage": "https://winscp.net",
+    "mark": {
+        "color": "#4a90d9"
+    },
+    "builds": {
+        "windows": {
+            "winget": "WinSCP.WinSCP",
+            "runs": "wine",
+            "installer": {
+                "url": "https://sourceforge.net/projects/winscp/files/WinSCP/6.7.2/WinSCP-6.7.2-Setup.exe/download",
+                "sha256": "28bfceab73c0f1e3707e683c6264ef8fabe77183c2700027f35e0ba8dae25aaf",
+                "version": "6.7.2",
+                "type": "exe",
+                "silentArgs": [
+                    "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES",
+                    "/NORESTART",
+                    "/SP-"
+                ],
+                "sizeMB": 13
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "works"
+                },
+                {
+                    "at": "2026-12-28",
+                    "on": "Wine 12.0-rc2",
+                    "host": "cpu",
+                    "verdict": "works"
+                }
+            ]
+        }
+    }
+}

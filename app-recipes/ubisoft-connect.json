@@ -1,0 +1,37 @@
+{
+    "id": "ubisoft-connect",
+    "name": "Ubisoft Connect",
+    "summary": "Ubisoft's launcher for its game catalogue and Ubisoft+.",
+    "category": "games",
+    "kind": "store",
+    "homepage": "https://www.ubisoft.com/en-us/ubisoft-connect",
+    "mark": {
+        "slug": "ubisoft",
+        "color": "#0070ff"
+    },
+    "builds": {
+        "windows": {
+            "winget": "Ubisoft.Connect",
+            "runs": "wine",
+            "installer": {
+                "url": "https://static3.cdn.ubi.com/orbit/launcher_installer/UbisoftConnectInstaller.exe",
+                "sha256": "b8ea1cad19af2d73501d0e6cd808065003d327b99a6adf7496dee787ba6c9ddb",
+                "version": "175.4.0.13459",
+                "type": "exe",
+                "silentArgs": [
+                    "/S"
+                ],
+                "sizeMB": 263
+            },
+            "checked": [
+                {
+                    "at": "2026-12-10",
+                    "on": "Wine 11.0",
+                    "host": "cpu",
+                    "verdict": "issues",
+                    "note": "Its window opened blank on the CPU desktop."
+                }
+            ]
+        }
+    }
+}

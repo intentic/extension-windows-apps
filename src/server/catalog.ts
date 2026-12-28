@@ -1,28 +1,32 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { ExtensionServerApi } from "@intentic/extension-api";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { CatalogSchema, type Catalog } from "../contract.js";
+import { type AppRecipe, AppRecipeSchema } from "@intentic/sandbox-contract/schemas/app-recipe";
 import type { BackendIO } from "./cli.js";
 
-// catalog/catalog.json validated, and what everyone who shares results saw of each entry, which the platform's
-// /compat/summary answers and this caches for six hours. Absent on any failure: community numbers are a note on an
-// untested fit, never a reason to fail the Apps view's read.
+// The app recipes this extension ships (app-recipes/<id>.json), and what everyone who shares results saw of each app, which
+// the platform's /compat/summary answers and this caches for six hours. Absent on any failure: community numbers are a note
+// on an untested fit, never a reason to fail the Apps view's read.
 
-export const catalogPath = (extensionDir: string): string => join(extensionDir, "catalog", "catalog.json");
+const recipesFolder = (extensionDir: string): string => join(extensionDir, "app-recipes");
 
-export const loadCatalog = (api: Pick<ExtensionServerApi, "extensionDir" | "log">): Catalog | undefined => {
-    try {
-        const parsed = CatalogSchema.safeParse(JSON.parse(readFileSync(catalogPath(api.extensionDir), "utf8")));
-        if (!parsed.success) {
-            api.log(`catalog.json: ${parsed.error.issues[0]?.message ?? "invalid"}`);
+// Every recipe there is, by file name. One that does not read is logged and left out, and the rest are offered.
+export const loadRecipes = (api: Pick<ExtensionServerApi, "extensionDir" | "log">): readonly AppRecipe[] => {
+    const folder = recipesFolder(api.extensionDir);
+    const attempt = <T>(what: string, read: () => T): T | undefined => {
+        try {
+            return read();
+        } catch (error) {
+            api.log(`${what}: ${error instanceof Error ? error.message : String(error)}`);
             return undefined;
         }
-        return parsed.data;
-    } catch (error) {
-        api.log(`catalog.json: ${error instanceof Error ? error.message : String(error)}`);
-        return undefined;
-    }
+    };
+    const names = attempt("app-recipes", () => readdirSync(folder)) ?? [];
+    return names
+        .filter((name) => name.endsWith(".json"))
+        .sort()
+        .flatMap((name) => attempt(`app-recipes/${name}`, () => AppRecipeSchema.parse(JSON.parse(readFileSync(join(folder, name), "utf8")))) ?? []);
 };
 
 // The platform's public API origin: api.intentic.dev, the same default the sandbox composer uses

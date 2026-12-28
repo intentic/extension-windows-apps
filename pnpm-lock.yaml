@@ -167,21 +167,21 @@ importers:
   .:
     dependencies:
       '@intentic/base':
-        specifier: ^1.469.0
-        version: 1.469.0
+        specifier: ^1.486.0
+        version: 1.486.0
       '@intentic/extension-api':
-        specifier: ^1.469.0
-        version: 1.469.0(vue@3.5.47(typescript@5.9.3))
+        specifier: ^1.486.0
+        version: 1.486.0(vue@3.5.47(typescript@5.9.3))
       '@intentic/sandbox-contract':
-        specifier: ^1.469.0
-        version: 1.469.0
+        specifier: ^1.486.0
+        version: 1.486.0
       zod:
         specifier: ^4.5.4
         version: 4.6.7
     devDependencies:
       '@intentic/extension-manifest':
-        specifier: ^1.469.0
-        version: 1.469.0
+        specifier: ^1.486.0
+        version: 1.486.0
       '@types/node':
         specifier: ^24.13.2
         version: 24.19.4
@@ -214,28 +214,28 @@ packages:
     resolution: {integrity: sha512-mE7CnaDw8d6YZeACu9N6OVAI/XJ0G4QmWGBfQ0jC+1UOvZheAwPeygLhDZ1sCce9lR4q/NuCfa4r6Jqs86Mgcg==}
     engines: {node: '>=6.9.0'}
 
-  '@intentic/base@1.469.0':
-    resolution: {integrity: sha512-Gn66yv1wXnDanP5LzG5K6zWVCdErYyRw86iO4amb7DHpyfBNcUc49bU5L+5639Z8MRsbqcF6ZSo6Gu2fIrG7iA==}
+  '@intentic/base@1.486.0':
+    resolution: {integrity: sha512-qRoe+yJdkHSA/YhJv92G9TedepZ19iZ9mp/TQklD7rOg+AUku+0rxiSEHLt1qKp5rC9z2bM2l11LbcACoOwSRg==}
 
-  '@intentic/constants@1.469.0':
-    resolution: {integrity: sha512-hv8q5tLMnJcxEczOlbiMVOGBKs8Z6JdPoNIKZ2ZpSb14dytiYdEXfAbBUwZmMr2UseyL7ZBcPvE+5o9YLyZKrA==}
+  '@intentic/constants@1.486.0':
+    resolution: {integrity: sha512-LV1NkdnuBUek5iuAnI3hhT1DmsnjghZ6H00AmVRFnaP8Z9VS75s+sEQrwMun7Pi2MoIfy5HnTjSJUizikkuCiQ==}
 
-  '@intentic/extension-api@1.469.0':
-    resolution: {integrity: sha512-My3PVNe5O/G7HwowToPe7cwU9W/QGCGVKvsUjQ66e282vHAgrscMsQio4KPfFiDmI4NJdzmQsB7uCrBo0qpjtg==}
+  '@intentic/extension-api@1.486.0':
+    resolution: {integrity: sha512-r3htzUIT72HCzCKLbcS1aVYKKoGO5H7yYd9xL9XSZqaBJ5ZxyivrLNgwjWXF73OlL+vv1etp0rNaiCV904P+Bg==}
     peerDependencies:
       vue: '3'
     peerDependenciesMeta:
       vue:
         optional: true
 
-  '@intentic/extension-manifest@1.469.0':
-    resolution: {integrity: sha512-wbSnmsKfGc1cDuOYPTktIwUB8Bx7DVisv8gzn3ImMnQvymHO5AU64O6q88H3txtF/3LIfFrDtFGghhUR3sx37w==}
+  '@intentic/extension-manifest@1.486.0':
+    resolution: {integrity: sha512-N+96dCLPuAh2BPLsvnddfORHkxAFrMY3tEBC5SD/49ji0KufT/JXIJTtAePikJDTclYVHEhPjvP+KlqYgV5zng==}
 
-  '@intentic/registry@1.469.0':
-    resolution: {integrity: sha512-1U9WVUOMc7hBQ+43GHiAMidN/ffGn4O5+YqOKdbpVwl7BgN47QxoL2uHyrlmdK3Qm+1uNM/fmpArmOCC0M5lRQ==}
+  '@intentic/registry@1.486.0':
+    resolution: {integrity: sha512-BuHo7M5smjTYvC/b1EOJjPnyhGyXHbn5WqQHYZBVimYBxpZw10CRbQVCt0ChaEIc9ktpT89hkrw43Ovn5OEMdw==}
 
-  '@intentic/sandbox-contract@1.469.0':
-    resolution: {integrity: sha512-+yKVKVh4esLee69WWSsjZL/AcCIqJbr4FhkIA7Jjdw3LWid3x5rKQv7VZPhpLxd+qTqcDq5OolUTTosBzvybkA==}
+  '@intentic/sandbox-contract@1.486.0':
+    resolution: {integrity: sha512-WYvpPTqWOK5WmMbUHp6jESUk2+EG0OiwFP5pDRAkdRQfGm31/NTsIl4l2TL7e9k+M4VqPetkRRKMG7KrqA+2kw==}
 
   '@jridgewell/sourcemap-codec@1.6.0':
     resolution: {integrity: sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw==}
@@ -798,15 +798,15 @@ snapshots:
       '@babel/helper-validator-identifier': 7.29.17
     optional: true
 
-  '@intentic/base@1.469.0': {}
+  '@intentic/base@1.486.0': {}
 
-  '@intentic/constants@1.469.0': {}
+  '@intentic/constants@1.486.0': {}
 
-  '@intentic/extension-api@1.469.0(vue@3.5.47(typescript@5.9.3))':
+  '@intentic/extension-api@1.486.0(vue@3.5.47(typescript@5.9.3))':
     dependencies:
-      '@intentic/base': 1.469.0
-      '@intentic/extension-manifest': 1.469.0
-      '@intentic/sandbox-contract': 1.469.0
+      '@intentic/base': 1.486.0
+      '@intentic/extension-manifest': 1.486.0
+      '@intentic/sandbox-contract': 1.486.0
       '@orpc/client': 1.16.1
       '@orpc/contract': 1.16.1
       '@orpc/openapi-client': 1.16.1
@@ -815,22 +815,22 @@ snapshots:
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@intentic/extension-manifest@1.469.0':
+  '@intentic/extension-manifest@1.486.0':
     dependencies:
-      '@intentic/base': 1.469.0
+      '@intentic/base': 1.486.0
       zod: 4.6.7
 
-  '@intentic/registry@1.469.0':
+  '@intentic/registry@1.486.0':
     dependencies:
-      '@intentic/extension-manifest': 1.469.0
+      '@intentic/extension-manifest': 1.486.0
       zod: 4.6.7
 
-  '@intentic/sandbox-contract@1.469.0':
+  '@intentic/sandbox-contract@1.486.0':
     dependencies:
-      '@intentic/base': 1.469.0
-      '@intentic/constants': 1.469.0
-      '@intentic/extension-manifest': 1.469.0
-      '@intentic/registry': 1.469.0
+      '@intentic/base': 1.486.0
+      '@intentic/constants': 1.486.0
+      '@intentic/extension-manifest': 1.486.0
+      '@intentic/registry': 1.486.0
       '@noble/ciphers': 2.4.0
       '@noble/curves': 2.2.0
       '@noble/hashes': 2.4.0

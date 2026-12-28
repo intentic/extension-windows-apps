@@ -1,0 +1,26 @@
+{
+    "id": "stardew-valley",
+    "name": "Stardew Valley",
+    "summary": "Farming-sim life sim on a fallen star's valley.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/413150",
+    "mark": {
+        "color": "#f0c53f",
+        "dark": true
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 413150,
+            "umu": "umu-413150",
+            "needs": [
+                "gpu"
+            ],
+            "protondb": {
+                "tier": "platinum",
+                "reports": 390
+            }
+        }
+    }
+}

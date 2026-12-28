@@ -1,0 +1,25 @@
+{
+    "id": "hades",
+    "name": "Hades",
+    "summary": "Supergiant's roguelike action game out of the Underworld.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://store.steampowered.com/app/1145360",
+    "mark": {
+        "color": "#c0392b"
+    },
+    "builds": {
+        "windows": {
+            "runs": "steam",
+            "steamApp": 1145360,
+            "umu": "umu-1145360",
+            "needs": [
+                "gpu"
+            ],
+            "protondb": {
+                "tier": "platinum",
+                "reports": 629
+            }
+        }
+    }
+}

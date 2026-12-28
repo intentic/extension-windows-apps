@@ -1,0 +1,22 @@
+{
+    "id": "valorant",
+    "name": "Valorant",
+    "summary": "Riot's tactical shooter; Vanguard anti-cheat needs Windows.",
+    "category": "games",
+    "kind": "game",
+    "homepage": "https://playvalorant.com",
+    "mark": {
+        "slug": "valorant",
+        "color": "#ff4655"
+    },
+    "builds": {
+        "windows": {
+            "runs": "proton",
+            "needs": [
+                "gpu"
+            ],
+            "antiCheat": "kernel",
+            "note": "No Steam app ID; Vanguard kernel anti-cheat blocks Proton and VMs."
+        }
+    }
+}
